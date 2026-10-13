@@ -6,7 +6,7 @@ A prototype of a fast, fully explicit input format for Lean terms.
 import RawLean
 
 def t : Nat := raw⟦
-  $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat));
+  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat));
   fun x : @Nat => ($add x x) ⟧
 ```
 
@@ -34,7 +34,7 @@ t ::= x                              local variable (raw binder, or local from t
     | let x : t := t; t              `Expr.letE`; `let x := v; b` infers the type
     | have x : t := t; t             non-dependent `letE`
     | proj @S i t                    `Expr.proj`
-    | $m := t; t                     meta-let: substituted during parsing, never in the `Expr`
+    | let $m := t; t                 meta-let: substituted during parsing, never in the `Expr`
     | $m                             use of a meta-let; `($m a b)` is beta-reduced if `$m` is a `fun`
     | ?h | ?h : t | ?_               named hole (type from annotation or from the expected type)
     | cases t [as y…] [with h] [return T] { c₁ x… => t | c₂ y… => t … }

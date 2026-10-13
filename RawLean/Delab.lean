@@ -155,7 +155,7 @@ partial def defOf (e : Expr) : PM String := do
   modify fun st => { st with
     out := saved.out, names := saved.names,
     defs := st.defs.insert e name,
-    defOut := st.defOut ++ "$" ++ name ++ " := " ++ body ++ ";\n" }
+    defOut := st.defOut ++ "let $" ++ name ++ " := " ++ body ++ ";\n" }
   return name
 
 /-- Arguments that are binders are parenthesized for readability (`(t)` is just `t`). -/

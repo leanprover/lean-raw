@@ -302,8 +302,8 @@ partial def parseLevel : M Level := do
     else if b == 40 then -- `(`
       advance 1
       let l ←
-        if ← nextIsKw "max" then advance 3; pure (mkLevelMax' (← parseLevel) (← parseLevel))
-        else if ← nextIsKw "imax" then advance 4; pure (mkLevelIMax' (← parseLevel) (← parseLevel))
+        if ← nextIsKw "max" then advance 3; pure (mkLevelMax (← parseLevel) (← parseLevel))
+        else if ← nextIsKw "imax" then advance 4; pure (mkLevelIMax (← parseLevel) (← parseLevel))
         else if ← nextIsKw "succ" then advance 4; pure (mkLevelSucc (← parseLevel))
         else err "expected `max`, `imax` or `succ`"
       expectTok ")"
@@ -484,18 +484,6 @@ partial def parseMeta (exp : Exp) : M Expr := do
   if e == p then err "expected name after `$`"
   let n := mkNameOf inp p e
   setPos (skipWs inp e)
-  if (← nextIsTok ":=") then
-    advance 2
-    let v ← parseTerm none
-    expectTok ";"
-    let d ← depth
-    let old := (← get).metas[n]?
-    modify fun s => { s with metas := s.metas.insert n (v, d) }
-    let body ← parseTerm exp
-    modify fun s => { s with metas := match old with
-      | some o => s.metas.insert n o
-      | none => s.metas.erase n }
-    return body
   if let some (v, dv) := (← get).metas[n]? then
     return v.liftLooseBVars 0 ((← depth) - dv)
   if let some v := (← read).globalMetas.find? n then return v
@@ -595,7 +583,28 @@ partial def parseForall : M Expr := do
   let body ← parseTerm none
   return mkForalls (← popBinders n) body
 
+/-- `let $m := v; body` (after `let $`) -/
+partial def parseMetaLet (exp : Exp) : M Expr := do
+  let inp := (← read).input
+  let p := (← getPos) + 1
+  let e := scanName inp p
+  if e == p then err "expected name after `$`"
+  let n := mkNameOf inp p e
+  setPos (skipWs inp e)
+  expectTok ":="
+  let v ← parseTerm none
+  expectTok ";"
+  let d ← depth
+  let old := (← get).metas[n]?
+  modify fun s => { s with metas := s.metas.insert n (v, d) }
+  let body ← parseTerm exp
+  modify fun s => { s with metas := match old with
+    | some o => s.metas.insert n o
+    | none => s.metas.erase n }
+  return body
+
 partial def parseLet (nondep : Bool) (exp : Exp) : M Expr := do
+  if !nondep && (← peek) == 36 then return ← parseMetaLet exp
   let name ← readBinderName
   let d ← depth
   let (ty, val) ←

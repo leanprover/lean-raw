@@ -11,8 +11,8 @@ def t3 := raw⟦ fun (α : Type) (xs : (@List.{0} α)) => (@List.length.{0} α x
 
 -- meta-lets with beta reduction
 def t4 : Nat := raw⟦
-  $add := fun a : @Nat => fun b : @Nat => (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat) a b);
-  $two := (@OfNat.ofNat.{0} @Nat 2 (@instOfNatNat 2));
+  let $add := fun a : @Nat => fun b : @Nat => (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat) a b);
+  let $two := (@OfNat.ofNat.{0} @Nat 2 (@instOfNatNat 2));
   ($add $two ($add $two $two)) ⟧
 #print t4
 example : t4 = 6 := rfl
