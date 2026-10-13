@@ -145,7 +145,10 @@ partial def scanComponent (inp : ByteArray) (i : Nat) (allowNum : Bool) : Nat :=
     else
       let rec rest (j : Nat) : Nat :=
         let b := byteAt inp j
-        if b == 0 then j
+        if b < 0x80 then
+          -- ASCII fast path: [A-Za-z0-9_'!?]
+          if (b ≥ 97 && b ≤ 122) || (b ≥ 65 && b ≤ 90) || isDigitB b || b == 95 || b == 39 ||
+              b == 33 || b == 63 then rest (j+1) else j
         else
           let (c, n) := decodeAt inp j
           if isIdRest c then rest (j+n) else j
