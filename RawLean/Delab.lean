@@ -69,12 +69,18 @@ def isAtomic : Expr → Bool
   | .bvar .. | .fvar .. | .mvar .. | .sort .. | .const .. | .lit .. => true
   | _ => false
 
-partial def countOcc (e : Expr) : StateM (Std.HashMap Expr Nat) Unit := do
+/-- Count occurrences of closed subterms. Open subterms are visited only once (by structural
+equality), which keeps this linear in the DAG size; closed terms below a repeated open term then
+count once. -/
+partial def countOcc (e : Expr) : StateM (Std.HashMap Expr Nat × Std.HashSet Expr) Unit := do
   if isAtomic e then return
   if !e.hasLooseBVars then
-    let c := (← get).getD e 0
-    modify (·.insert e (c+1))
+    let c := (← get).1.getD e 0
+    modify fun (m, s) => (m.insert e (c+1), s)
     if c > 0 then return
+  else
+    if (← get).2.contains e then return
+    modify fun (m, s) => (m, s.insert e)
   match e with
   | .app f a => countOcc f; countOcc a
   | .lam _ t b _ | .forallE _ t b _ => countOcc t; countOcc b
@@ -95,10 +101,16 @@ structure PState where
   defs : Std.HashMap Expr String := {}
   defOut : String := ""
   defNames : Std.HashSet String := {}
+  /-- abort when the output exceeds this many bytes (0: unlimited) -/
+  maxBytes : Nat := 0
 
 abbrev PM := StateT PState MetaM
 
-@[inline] def emit (s : String) : PM Unit := modify fun st => { st with out := st.out ++ s }
+def emit (s : String) : PM Unit := do
+  modify fun st => { st with out := st.out ++ s }
+  let st ← get
+  if st.maxBytes != 0 && st.out.utf8ByteSize + st.defOut.utf8ByteSize > st.maxBytes then
+    throwError "raw delab: output exceeds {st.maxBytes} bytes (open shared subterms?)"
 
 def baseName (n : Name) : String :=
   let n := n.eraseMacroScopes
@@ -262,13 +274,13 @@ partial def stripMData (e : Expr) : Expr :=
     | _ => none
 
 /-- Print `e` in raw syntax. With `share := true`, repeated closed subterms become meta-lets. -/
-def exprToRaw (e : Expr) (share := true) : MetaM String := do
+def exprToRaw (e : Expr) (share := true) (maxBytes := 0) : MetaM String := do
   let e := stripMData e
-  let counts := if share then (countOcc e |>.run {}).2 else {}
+  let counts := if share then (countOcc e |>.run ({}, {})).2.1 else {}
   let mut used : Std.HashMap String Nat := {}
   for decl in (← getLCtx) do
     used := used.insert (localToRaw decl.userName) 1
-  let ((), st) ← (pr e).run { counts, used }
+  let ((), st) ← (pr e).run { counts, used, maxBytes }
   return st.defOut ++ st.out
 
 end RawLean.Delab

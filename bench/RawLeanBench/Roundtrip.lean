@@ -43,7 +43,7 @@ syntax (name := rawRoundtripEnv) "#raw_roundtrip_env " str num : command
       for (what, e) in es do
         let c0 ← IO.monoNanosNow
         if (← IO.getEnv "RT_TRACE").isSome then IO.eprintln s!"{n} ({what})"
-        let r ← try RawLean.roundtrip e catch ex => pure (some s!"exception: {← ex.toMessageData.toString}")
+        let r ← try RawLean.roundtrip e (maxBytes := 20000000) catch ex => pure (some s!"exception: {← ex.toMessageData.toString}")
         let c1 ← IO.monoNanosNow
         if c1 - c0 > 1000000000 then
           IO.eprintln s!"slow: {n} ({what}): {(c1 - c0) / 1000000} ms"

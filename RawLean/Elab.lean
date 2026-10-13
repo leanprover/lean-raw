@@ -96,8 +96,8 @@ def describeNode : Expr → String
   | e => ((toString e).take 300).toString
 
 /-- Delaborate `e`, parse it again, and compare. Returns an error description on failure. -/
-def roundtrip (e : Expr) (share := true) : MetaM (Option String) := do
-  let s ← try Delab.exprToRaw e share catch ex => return some s!"delab: {← ex.toMessageData.toString}"
+def roundtrip (e : Expr) (share := true) (maxBytes := 0) : MetaM (Option String) := do
+  let s ← try Delab.exprToRaw e share maxBytes catch ex => return some s!"delab: {← ex.toMessageData.toString}"
   let r ← try parse s (allowHoles := false) catch ex =>
     return some s!"parse: {← ex.toMessageData.toString}\n{s.take 2000}"
   if r.expr == Delab.stripMData e then return none
