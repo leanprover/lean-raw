@@ -48,7 +48,10 @@ def run_lean(path, profile=True):
     return res
 
 def prepare(src):
-    base = src[:-len(".lean")]
+    # generated files go to a `gen/` subdirectory next to the source
+    d = os.path.join(os.path.dirname(src), "gen")
+    os.makedirs(d, exist_ok=True)
+    base = os.path.join(d, os.path.basename(src)[:-len(".lean")])
     text = open(src).read()
     lines = text.splitlines()
     imports = [l for l in lines if l.startswith("import ")]

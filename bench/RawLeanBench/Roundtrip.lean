@@ -1,4 +1,8 @@
 /-
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Joachim Breitner
+-/
+/-
 Roundtrip all constants of the environment through the raw delaborator and parser.
 -/
 import RawLean

@@ -1,4 +1,8 @@
 /-
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Joachim Breitner
+-/
+/-
 Raw Lean delaborator: prints an `Expr` in the raw format.
 
 Closed subterms that occur more than once are bound by top-level meta-lets (`$name := …;`), so

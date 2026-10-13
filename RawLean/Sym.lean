@@ -1,4 +1,8 @@
 /-
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Joachim Breitner
+-/
+/-
 Raw Lean in `sym =>` mode: `raw_refine raw⟦ … ⟧` refines the main goal with a raw term; its holes
 become new `sym` goals (sharing the grind state of the parent goal).
 -/

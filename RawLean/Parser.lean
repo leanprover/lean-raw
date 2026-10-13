@@ -1,4 +1,8 @@
 /-
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Joachim Breitner
+-/
+/-
 Raw Lean: a hand-written parser that turns the raw textual format directly into `Expr`.
 
 See `README.md` for the grammar. The parser builds terms with loose bound variables relative to

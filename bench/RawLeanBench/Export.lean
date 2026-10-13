@@ -1,4 +1,8 @@
 /-
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Joachim Breitner
+-/
+/-
 Tools to turn a file of ordinary Lean declarations into a raw Lean benchmark file.
 -/
 import RawLean
