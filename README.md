@@ -74,3 +74,13 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 See `bench/` (a separate lake package depending on Mathlib, whose packages live in `_tmp/`).
 `bench/bench.py X.lean` exports the declarations listed in `-- EXPORT:` to raw syntax using the
 delaborator and compares elaboration of the surface file with the raw file.
+
+Results: [`bench/RESULTS.md`](bench/RESULTS.md).
+
+## Tests
+
+`lake build && lake env lean tests/Basic.lean && lake env lean tests/Sym.lean`
+
+## License
+
+Apache 2.0, see `LICENSE`.
