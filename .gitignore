@@ -1,3 +1,9 @@
-/.lake
+# Lake build output (root package and bench/)
+.lake/
+# scratch space: Mathlib and other dependencies, generated benchmark files, profiles
 _tmp/
 bench/real/gen/
+*.olean
+*.ilean
+perf.data*
+__pycache__/
