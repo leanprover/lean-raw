@@ -68,3 +68,7 @@ theorem t13 : ∀ n : Nat, n + 0 = n := by
 #show_raw fun (x y : Nat) => x + y * 2 + y * 2
 #show_raw_decl Nat.add_comm
 #raw_roundtrip Nat.add_comm List.map List.foldl Nat.rec t9 t10 t11
+
+-- implicit binders in the expected type: no implicit lambda is inserted around `raw⟦⟧`
+def t14 : ∀ {α : Type} [Inhabited α], α := raw⟦ fun {α : Type} [inst : (@Inhabited.{1} α)] => (@Inhabited.default.{1} α inst) ⟧
+#print t14

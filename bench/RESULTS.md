@@ -90,6 +90,6 @@ modulo `mdata`).
   Both could be addressed: a numeral helper in the format, and delaborator meta-lets placed at
   binder depth. The latter is also needed to delaborate the 0.14% of Mathlib terms that are
   currently too large.
-* `raw⟦⟧` as the value of a `def` whose type starts with implicit binders triggers Lean's
-  implicit-lambda feature. `blockImplicitLambda` is not extensible ("TODO: make it extensible" in
-  core), so the exporter writes `no_implicit_lambda% raw⟦…⟧`. A core hook would fix this.
+* Lean decides whether to insert implicit lambdas from the syntax kind, before any term
+  elaborator runs, but after macro expansion. `raw⟦…⟧` is therefore a macro for
+  `no_implicit_lambda% raw_core⟦…⟧`, so a raw term never gets implicit lambdas wrapped around it.

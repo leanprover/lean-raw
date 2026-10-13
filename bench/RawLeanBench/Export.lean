@@ -49,13 +49,13 @@ syntax (name := rawExport) "#raw_export " str str ident* : command
     | .defnInfo d =>
       let v ← liftTermElabM <| RawLean.Delab.exprToRaw d.value
       let nc := if isNoncomputable (← getEnv) n then "noncomputable " else ""
-      out := out ++ s!"{nc}def {nm} : raw⟦\n{ty}\n⟧ := no_implicit_lambda% raw⟦\n{v}\n⟧\n\n"
+      out := out ++ s!"{nc}def {nm} : raw⟦\n{ty}\n⟧ := raw⟦\n{v}\n⟧\n\n"
     | .thmInfo t =>
       if requested.contains n then
         out := out ++ s!"theorem {nm} : raw⟦\n{ty}\n⟧ := sorry\n\n"
       else -- auxiliary lemma: export with its proof
         let v ← liftTermElabM <| RawLean.Delab.exprToRaw t.value
-        out := out ++ s!"theorem {nm} : raw⟦\n{ty}\n⟧ := no_implicit_lambda% raw⟦\n{v}\n⟧\n\n"
+        out := out ++ s!"theorem {nm} : raw⟦\n{ty}\n⟧ := raw⟦\n{v}\n⟧\n\n"
     | _ => throwError "#raw_export: unsupported declaration {n}"
   IO.FS.writeFile path out
 

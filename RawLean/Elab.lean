@@ -23,6 +23,9 @@ def rawBody : Parser where
 /-- `raw⟦ … ⟧` elaborates a term in the raw Lean format. -/
 @[term_parser] def rawTerm := leading_parser "raw⟦" >> rawBody >> "⟧"
 
+/-- Internal: the node `raw⟦ … ⟧` expands to, see `expandRawTerm`. -/
+@[term_parser] def rawTermCore := leading_parser "raw_core⟦" >> rawBody >> "⟧"
+
 /-- File-level meta-lets defined with `raw_meta`. -/
 initialize rawMetaExt : EnvExtension (NameMap Expr) ←
   registerEnvExtension (pure {}) (asyncMode := .sync)
@@ -36,7 +39,13 @@ def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true
   let some pos := body.getPos? | throwError "raw block without position"
   parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas)
 
-@[term_elab rawTerm] def elabRawTerm : TermElab := fun stx expectedType? => do
+/-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
+expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are fully explicit). -/
+@[macro rawTerm] def expandRawTerm : Macro := fun stx =>
+  return mkNode ``Lean.Parser.Term.noImplicitLambda
+    #[mkAtom "no_implicit_lambda%", stx.setKind ``rawTermCore]
+
+@[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx expectedType? => do
   let expectedType? ← expectedType?.mapM instantiateMVars
   let r ← parseRawStx stx expectedType?
   return r.expr
