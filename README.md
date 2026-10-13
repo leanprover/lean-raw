@@ -37,6 +37,8 @@ t ::= x                              local variable (raw binder, or local from t
     | let $m := t; t                 meta-let: substituted during parsing, never in the `Expr`
     | $m                             use of a meta-let; `($m a b)` is beta-reduced if `$m` is a `fun`
     | ?h | ?h : t | ?_               named hole (type from annotation or from the expected type)
+    | ?(tac) | ?(tac) : t            hole solved right away by the tactic `tac`
+    | ?[] | ?[] : t                  instance, found by typeclass resolution right away
     | cases t [as y…] [with h] [return T] { c₁ x… => t | c₂ y… => t … }
     | iflet c x… := t [as y…] [with h] [return T] then t else t
 
@@ -45,7 +47,8 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 
 * Names: `@` = global constant, bare = local, `$` = meta-let. Constants are never
   namespace-resolved. Name components can be quoted as `«…»`; numeric components are allowed.
-* Meta-lets express sharing: a closed `$m` becomes one shared `Expr` pointer. `raw_meta $m := raw⟦…⟧`
+* Meta-lets express sharing: a closed `$m` becomes one shared `Expr` pointer; an open one is
+  lifted at most once per binder depth. `raw_meta $m := raw⟦…⟧`
   defines a meta-let for all later raw blocks of the file.
 * `cases` compiles to `T.casesOn`. Alternatives may come in any order; constructor names may be
   short (`succ`) or qualified (`@Nat.succ`). `as i… y` names the motive's index and major binders
@@ -80,6 +83,48 @@ delaborator and compares elaboration of the surface file with the raw file.
 
 Results: [`bench/RESULTS.md`](bench/RESULTS.md).
 
+## Examples
+
+From `tests/Examples.lean` (all checked):
+
+```lean
+-- Bind each overloaded operation once (instances explicit, or found once by `?[]`)
+def poly : Rat → Rat → Rat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat (@instHMul.{0} @Rat @Rat.instMul));
+  fun (x y : @Rat) => ($add ($mul x x) ($add ($mul x y) ($mul y y))) ⟧
+
+-- Numerals: a meta-let with literal parameters
+  let $q := fun n : @Nat => (@OfNat.ofNat.{0} @Rat n (@Rat.instOfNat n));
+  … ($q 3) … ($q 42) …
+-- (Mathlib's ℝ numerals need more literals: `($ofNat 865 864 863)`, see `#show_raw`)
+
+-- File-level meta-lets, shared by many declarations
+raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
+theorem comm : raw⟦ ∀ (x y : @Rat), (@Eq.{1} @Rat ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
+
+-- Pattern matching
+def pred' : Nat → Nat := raw⟦ fun n : @Nat => cases n { zero => 0 | succ m => m } ⟧
+def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
+  iflet cons x _ := l with h then x else d ⟧              -- h : l.ctorIdx ≠ 1
+
+-- A VC: one raw proof skeleton, holes become `sym` goals sharing the binders' context
+theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
+  sym =>
+    raw_refine raw⟦
+      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
+      fun (a b : @Nat) => (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a))
+        (@LE.le.{0} @Nat ?[] a ($add a b)) ?comm ?le) ⟧
+    finish
+    finish
+
+-- Small side goals solved in place
+theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+
+-- Raw syntax of an existing term
+#show_raw fun (x : Rat) => x * x + 3 / 4
+```
+
 ## Next steps
 
 * Delab: meta-lets for *open* subterms, placed at binder depth (TauCeti's raw file is mostly
@@ -89,13 +134,15 @@ Results: [`bench/RESULTS.md`](bench/RESULTS.md).
 * Maybe: literal arithmetic `{n - 1}` in meta-lets (for now: explicit literal parameters).
 * Parser: name/constant cache keyed by source bytes.
 * `raw_meta` across imports (persistent extension)?
+* `?(tac)`: the tactic text extends to the matching `)` (no string/comment awareness); it runs in
+  the term elaborator's context captured at the start of the block.
 * Benchmarks: real VC-generator workloads; a `raw_def` floor.
 * `sym`: hole terms are `?n x₁ … xₙ` (O(depth) per hole, so quadratic for deep VCs); `finish`
   per goal also grows with depth.
 
 ## Tests
 
-`lake build && lake env lean tests/Basic.lean && lake env lean tests/Sym.lean`
+`lake build && for f in tests/*.lean; do lake env lean $f; done`
 
 ## License
 

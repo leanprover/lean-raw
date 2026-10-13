@@ -32,12 +32,29 @@ initialize rawMetaExt : EnvExtension (NameMap Expr) ←
 
 def getGlobalMetas : CoreM (NameMap Expr) := return rawMetaExt.getState (← getEnv)
 
+/-- The tactic runner for `?(tac)` holes: parses the tactic text and runs it in the current
+term elaboration context. -/
+def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
+  let ctx ← read
+  let st ← get
+  return fun mvarId src off => do
+    let env ← getEnv
+    let stx ← match Parser.runParserCategory env `tactic src with
+      | .ok stx => pure stx
+      | .error e => throwError "cannot parse tactic `{src}`: {e}"
+    -- report errors at the `?(…)` in the source
+    let ref := Syntax.ofRange ⟨⟨off⟩, ⟨off + src.utf8ByteSize⟩⟩
+    let (gs, _) ← withRef ref <| (Term.withoutErrToSorry <|
+      Tactic.run mvarId (Tactic.evalTactic stx)).run ctx st
+    unless gs.isEmpty do throwErrorAt ref "`?({src})` left goals open"
+
 /-- Parse the raw block `stx` (a `rawTerm`). -/
 def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true)
-    (prep : Expr → MetaM Expr := pure) : MetaM Result := do
+    (prep : Expr → MetaM Expr := pure) : TermElabM Result := do
   let body := stx[1]
   let some pos := body.getPos? | throwError "raw block without position"
   parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas) prep
+    (some (← mkRunTac))
 
 /-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
 expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are fully explicit). -/

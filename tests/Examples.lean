@@ -1,0 +1,59 @@
+import RawLean
+/-! Examples of typical raw Lean usage (these are also shown in the README). -/
+
+-- 1. Overloaded operations: bind each operation once, use it many times.
+def poly1 : Rat → Rat → Rat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (@instHAdd.{0} @Rat @Rat.instAdd));
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat (@instHMul.{0} @Rat @Rat.instMul));
+  fun (x y : @Rat) => ($add ($mul x x) ($add ($mul x y) ($mul y y))) ⟧
+
+-- 2. The same, letting typeclass resolution find the instances (once per meta-let).
+def poly2 : Rat → Rat → Rat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat ?[]);
+  fun (x y : @Rat) => ($add ($mul x x) ($add ($mul x y) ($mul y y))) ⟧
+
+example : poly1 = poly2 := rfl
+
+-- 3. Numerals: a meta-let with a literal parameter, applied to raw literals.
+def poly3 : Rat → Rat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $q := fun n : @Nat => (@OfNat.ofNat.{0} @Rat n (@Rat.instOfNat n));
+  fun x : @Rat => ($add ($mul ($q 3) x) ($q 42)) ⟧
+
+example : poly3 = fun x => 3 * x + 42 := rfl
+
+-- 4. File-level meta-lets, shared by many declarations.
+raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
+raw_meta $eqQ := raw⟦ (@Eq.{1} @Rat) ⟧
+
+theorem comm1 : raw⟦ ∀ (x y : @Rat), ($eqQ ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
+
+-- 5. Pattern matching: `cases` (all constructors) and `iflet` (one constructor + else).
+def pred' : Nat → Nat := raw⟦ fun n : @Nat => cases n { zero => 0 | succ m => m } ⟧
+
+def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
+  iflet cons x _ := l then x else d ⟧
+
+-- `with h` binds the constructor index of the scrutinee
+def headOr' (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
+  iflet cons x _ := l with h then x else d ⟧
+
+-- 6. A proof with holes, solved in `sym =>` mode: one `raw_refine`, then sym tactics on all
+-- goals (which share the local context of the binders above them).
+theorem vc : ∀ a b : Nat, a + b = b + a ∧ (a ≤ a + b) := by
+  sym =>
+    raw_refine raw⟦
+      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
+      fun (a b : @Nat) =>
+        (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a)) (@LE.le.{0} @Nat ?[] a ($add a b))
+          ?comm ?le) ⟧
+    finish
+    finish
+
+-- 7. Holes solved by a tactic right away: `?(tac)`.
+theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+
+-- 8. Getting raw syntax for an existing term.
+#show_raw fun (x : Rat) => x * x + 3 / 4

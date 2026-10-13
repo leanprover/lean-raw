@@ -36,17 +36,16 @@ register_option raw.sym.preprocessPerHole : Bool := {
   -- The goal's local context already satisfies the `SymM` invariants. The parser applies
   -- `shareCommon` to each binder it materializes (once per binder, not once per hole) and to
   -- each hole type, so the holes' local contexts share the preprocessed prefix.
-  let r ← liftSymM do
-    let symCtx ← read
-    let stRef ← IO.mkRef (← get)
-    let prep : Expr → MetaM Expr := fun e => do
-      let (r, s) ← StateRefT'.run (ReaderT.run (Sym.preprocessExpr e) symCtx) (← stRef.get)
-      stRef.set s
-      return r
-    let r ← goal.mvarId.withContext do
-      parseRawStx stx[1] (← goal.mvarId.getType) (prep := prep)
-    set (← stRef.get)
+  let (symCtx, st0) ← liftSymM do return (← read, ← get)
+  let stRef ← IO.mkRef st0
+  let prep : Expr → MetaM Expr := fun e => do
+    let (r, s) ← StateRefT'.run (ReaderT.run (Sym.preprocessExpr e) symCtx) (← stRef.get)
+    stRef.set s
     return r
+  let r ← goal.mvarId.withContext do
+    parseRawStx stx[1] (← goal.mvarId.getType) (prep := prep)
+  let st ← stRef.get
+  liftSymM <| set st
   goal.mvarId.assign r.expr
   if Sym.sym.debug.get (← getOptions) then
     liftSymM <| r.holes.forM fun (m : MVarId) => m.withContext do

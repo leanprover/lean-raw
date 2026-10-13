@@ -40,12 +40,19 @@ structure Ctx where
   `shareCommon`. Since binders are materialized once per depth, holes under the same binders
   share the preprocessed local context. -/
   prep : Expr → MetaM Expr := pure
+  /-- Runs the tactic given as source text (and its byte offset) on a goal, for `?(tac)`. -/
+  runTac? : Option (MVarId → String → Nat → MetaM Unit) := none
 
 structure State where
   stack : Array Binder := #[]
   names : Std.HashMap Name Nat := {}
   /-- meta-let name ↦ value and the stack depth it is relative to -/
-  metas : Std.HashMap Name (Expr × Nat) := {}
+  metas : Std.HashMap Name (Expr × Nat × Nat) := {}
+  /-- unique ids for meta-let definitions -/
+  nextMetaId : Nat := 0
+  /-- lifted copies of open meta-let values: (meta id, depth) ↦ value, so that all uses of a
+  meta-let at the same depth share one `Expr` -/
+  metaCopies : Std.HashMap (Nat × Nat) Expr := {}
   /-- free variables for `stack[0:fvars.size]` -/
   fvars : Array Expr := #[]
   /-- `lctxs[i]` is the local context containing `fvars[0:i]`; `lctxs.size = fvars.size + 1` -/
@@ -510,14 +517,21 @@ partial def parseMeta (exp : Exp) : M Expr := do
   if e == p then err "expected name after `$`"
   let n := mkNameOf inp p e
   setPos (skipWs inp e)
-  if let some (v, dv) := (← get).metas[n]? then
-    return v.liftLooseBVars 0 ((← depth) - dv)
+  if let some (v, dv, id) := (← get).metas[n]? then
+    let d ← depth
+    if !v.hasLooseBVars || d == dv then return v
+    if let some c := (← get).metaCopies[(id, d)]? then return c
+    let c := v.liftLooseBVars 0 (d - dv)
+    modify fun s => { s with metaCopies := s.metaCopies.insert (id, d) c }
+    return c
   if let some v := (← read).globalMetas.find? n then return v
   errAt p m!"unknown meta-let `${n}`"
 
 partial def parseHole (exp : Exp) : M Expr := do
   let p ← getPos
   advance 1
+  if (← peek) == 40 then return ← parseTacHole p exp
+  if (← peek) == 91 then return ← parseInstHole p exp
   let name ← readBinderName
   let ty ←
     if (← nextIsTok ":") && !(← nextIsTok ":=") then
@@ -526,6 +540,53 @@ partial def parseHole (exp : Exp) : M Expr := do
       | some e => e
       | none => errAt p "cannot infer the type of this hole, use `?h : T`"
   mkHole name ty
+
+/-- `?(tac) [: T]`: a hole that is solved right away by running the tactic `tac`. The tactic
+text extends to the matching `)` (parentheses in strings or comments are not special). -/
+partial def parseTacHole (p : Nat) (exp : Exp) : M Expr := do
+  let inp := (← read).input
+  let start := (← getPos) + 1
+  let mut i := start
+  let mut lvl := 1
+  while lvl > 0 do
+    let b := byteAt inp i
+    if b == 0 then errAt p "unterminated `?(…)`"
+    if b == 40 then lvl := lvl + 1
+    if b == 41 then lvl := lvl - 1
+    i := i + 1
+  let tac := substr inp start (i - 1)
+  setPos (skipWs inp i)
+  let ty ←
+    if (← nextIsTok ":") && !(← nextIsTok ":=") then
+      advance 1; parseTerm none
+    else match exp with
+      | some e => e
+      | none => errAt p "cannot infer the type of this hole, use `?(tac) : T`"
+  let some runTac := (← read).runTac? | errAt p "`?(tac)` is not supported here"
+  let off := (← read).srcOffset + start
+  let d ← depth
+  let v ← withAt d fun xs => do
+    let mvar ← mkFreshExprMVar (ty.instantiateRev xs)
+    runTac mvar.mvarId! tac off
+    let v ← instantiateMVars mvar
+    if v.hasExprMVar then throwError "`?({tac})` did not close the goal{indentExpr v}"
+    return v.abstract xs
+  return v
+
+/-- `?[] [: T]`: an instance, found by typeclass resolution right away. -/
+partial def parseInstHole (p : Nat) (exp : Exp) : M Expr := do
+  advance 1
+  expectTok "]"
+  let ty ←
+    if (← nextIsTok ":") && !(← nextIsTok ":=") then
+      advance 1; parseTerm none
+    else match exp with
+      | some e => e
+      | none => errAt p "cannot infer the type of this instance, use `?[] : T`"
+  let d ← depth
+  withAt d fun xs => do
+    let inst ← synthInstance (ty.instantiateRev xs)
+    return (← instantiateMVars inst).abstract xs
 
 partial def parseStrLit : M Expr := do
   let inp := (← read).input
@@ -622,7 +683,7 @@ partial def parseMetaLet (exp : Exp) : M Expr := do
   expectTok ";"
   let d ← depth
   let old := (← get).metas[n]?
-  modify fun s => { s with metas := s.metas.insert n (v, d) }
+  modify fun s => { s with metas := s.metas.insert n (v, d, s.nextMetaId), nextMetaId := s.nextMetaId + 1 }
   let body ← parseTerm exp
   modify fun s => { s with metas := match old with
     | some o => s.metas.insert n o
@@ -852,11 +913,11 @@ structure Result where
   holes : Array MVarId
 
 def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr := none)
-    (allowHoles := true) (globalMetas : NameMap Expr := {}) (prep : Expr → MetaM Expr := pure) :
-    MetaM Result := do
+    (allowHoles := true) (globalMetas : NameMap Expr := {}) (prep : Expr → MetaM Expr := pure)
+    (runTac? : Option (MVarId → String → Nat → MetaM Unit) := none) : MetaM Result := do
   let inp := input.toUTF8
   let posRef ← IO.mkRef (skipWs inp 0)
-  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep }
+  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep, runTac? }
   let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
   let go : M Expr := do
     let e ← parseTerm (expectedType?.map pure)

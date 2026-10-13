@@ -39,3 +39,7 @@ theorem s4 : ∀ n : Nat, n + 0 = n ∧ n * 1 = n := by
                     ($eq ($mul n (@OfNat.ofNat.{0} @Nat 1 (@instOfNatNat 1))) n) ?a ?b) ⟧
     finish
     finish
+
+theorem s5 : ∀ n : Nat, n + 0 = n := by
+  sym =>
+    raw_refine raw⟦ fun n : @Nat => (@Eq.trans.{1} @Nat (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?(infer_instance) n 0) n n ?(simp) (@Eq.refl.{1} @Nat n)) ⟧

@@ -79,3 +79,38 @@ theorem t15 : ∀ n : Nat, n + 0 = n := by
   case h =>
     show n + 0 = n
     rfl
+
+-- `?(tac)`: holes solved right away by a tactic, here typeclass inference
+def t16 : Nat → Nat → Nat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?(infer_instance));
+  fun (a b : @Nat) => ($add a ($add b b)) ⟧
+example : t16 1 2 = 5 := rfl
+
+-- with a type annotation, e.g. as the value of a meta-let
+def t17 : Nat := raw⟦
+  let $inst := ?(infer_instance) : (@Add.{0} @Nat);
+  (@Add.add.{0} @Nat $inst 2 3) ⟧
+example : t17 = 5 := rfl
+
+-- under binders: the tactic sees the local context
+theorem t18 : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+
+-- in `raw_meta`
+raw_meta $mulNat := raw⟦ (@HMul.hMul.{0,0,0} @Nat @Nat @Nat ?(infer_instance)) ⟧
+example : raw⟦ ($mulNat 6 7) ⟧ = 42 := rfl
+
+-- open meta-let values: all uses at the same depth share one `Expr`
+open Lean Meta in
+#eval show MetaM Unit from do
+  let r ← RawLean.parse "fun x : @Nat => let $x2 := (@Nat.add x x); fun y : @Nat => (@Prod.mk.{0,0} @Nat @Nat $x2 $x2)"
+  let .lam _ _ (.lam _ _ body _) _ := r.expr | throwError "unexpected"
+  let args := body.getAppArgs
+  unless ptrEq args[2]! args[3]! do throwError "not shared"
+
+-- `?[]`: shorthand for an instance found by typeclass resolution
+def t19 : Nat → Nat := raw⟦
+  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
+  fun a : @Nat => ($add a a) ⟧
+example : t19 3 = 6 := rfl
+def t20 : Nat := raw⟦ let $inst := ?[] : (@Add.{0} @Nat); (@Add.add.{0} @Nat $inst 2 3) ⟧
+example : t20 = 5 := rfl
