@@ -78,7 +78,8 @@ is ≈ 1.5% of the samples; the rest of the raw file's cost is Lean's declaratio
 
 `gen/holes.py K 5`: VC-shaped statement `∀ x0, C0 ∧ ∀ x1, C1 ∧ …` with K levels and 5 conjuncts
 each. The raw proof leaves one hole per conjunct (5K holes at depths 1..K), refined with
-`raw_refine` in `sym =>` mode. Times are for `raw_refine` alone.
+`raw_refine` in `sym =>` mode. Times are for `raw_refine` alone (profiler wall time, single
+runs: indicative only).
 
 | K (holes) | per hole: `elimMVarDeps` + `Sym.preprocessMVar` (first version) | shared context, direct `?n xs` |
 |---:|---:|---:|
