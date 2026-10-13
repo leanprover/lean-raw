@@ -72,7 +72,10 @@ same depth share free variables and local context.
 modulo `mdata`).
 
 * `Init` (65,972 constants, 129,889 terms): all roundtrip.
-* Mathlib sample: see below.
+* Mathlib, 50,000 constants (pseudo-random sample by name hash, 98,863 terms): 98,721 roundtrip.
+  The other 142 exceed the 20 MB output budget, mostly auxiliary proofs (`_proof_n`) in category
+  theory. Their DAGs share large *open* subterms, which the delaborator prints as trees (only
+  closed subterms become meta-lets). There were no parse errors and no mismatches.
 
 ## Observations
 
@@ -85,7 +88,8 @@ modulo `mdata`).
   * open subterms (such as `P x`) are not shared.
 
   Both could be addressed: a numeral helper in the format, and delaborator meta-lets placed at
-  binder depth.
+  binder depth. The latter is also needed to delaborate the 0.14% of Mathlib terms that are
+  currently too large.
 * `raw⟦⟧` as the value of a `def` whose type starts with implicit binders triggers Lean's
   implicit-lambda feature. `blockImplicitLambda` is not extensible ("TODO: make it extensible" in
   core), so the exporter writes `no_implicit_lambda% raw⟦…⟧`. A core hook would fix this.
