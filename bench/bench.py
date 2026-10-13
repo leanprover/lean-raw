@@ -7,7 +7,10 @@ Each SURFACE.lean must start with its imports and contain a line `-- EXPORT: nam
 naming the declarations to export. For each file we
   1. generate X_raw.lean (via `#raw_export`, i.e. the raw delaborator),
   2. generate X_surface.lean (same, but also importing RawLean) and X_empty.lean (imports only),
-  3. run each REPS times with `lean --profile` under `perf stat` and report the minimum.
+  3. run the three variants interleaved REPS times with `lean --profile` under `perf stat`, and
+     report median [min, max] of instructions and wall time (minus the import-only baseline of
+     the same iteration). Instructions are the primary metric; the machine is shared, so wall
+     times are noisy. Profiler phase times (elab, TC, kernel) are medians, indicative only.
 """
 import argparse, os, re, subprocess, sys, json
 
@@ -72,27 +75,44 @@ def prepare(src):
 
 KEYS = ["ms", "Ginstr", "elaboration", "typeclass inference", "type checking", "parsing"]
 
+def med(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+def stat(runs, key, base=None):
+    """median, min, max of `key` over runs (minus the per-iteration baseline, if given)"""
+    vals = [r.get(key, 0.0) - (b.get(key, 0.0) if base else 0.0)
+            for r, b in zip(runs, base or runs)]
+    return med(vals), min(vals), max(vals)
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("-n", type=int, default=3)
+    ap.add_argument("-n", type=int, default=3, help="interleaved repetitions")
     ap.add_argument("--json")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     results = {}
     for src in a.files:
         base = prepare(os.path.abspath(src))
-        row = {}
-        for variant in ["empty", "surface", "raw"]:
-            runs = [run_lean(f"{base}_{variant}.lean") for _ in range(a.n)]
-            row[variant] = {k: min(r.get(k, 0.0) for r in runs) for k in KEYS}
+        variants = ["empty", "surface", "raw"]
+        runs = {v: [] for v in variants}
+        # interleave the variants, so that load changes affect all of them alike
+        for _ in range(a.n):
+            for v in variants:
+                runs[v].append(run_lean(f"{base}_{v}.lean"))
         sizes = {v: os.path.getsize(f"{base}_{v}.lean") for v in ["surface", "raw"]}
-        results[os.path.basename(base)] = {"runs": row, "bytes": sizes}
-        e, s, r = row["empty"], row["surface"], row["raw"]
-        print(f"== {os.path.basename(base)}  (surface {sizes['surface']} B, raw {sizes['raw']} B)")
-        print(f"   {'':10} {'total-empty ms':>15} {'Ginstr-empty':>13} {'elab ms':>9} {'TC ms':>9} {'kernel ms':>9} {'parse ms':>9}")
-        for name, x in [("surface", s), ("raw", r)]:
-            print(f"   {name:10} {x['ms']-e['ms']:15.0f} {x['Ginstr']-e['Ginstr']:13.2f} {x['elaboration']:9.1f} "
-                  f"{x['typeclass inference']:9.1f} {x['type checking']:9.1f} {x['parsing']:9.1f}")
+        results[os.path.basename(base)] = {"runs": runs, "bytes": sizes}
+        print(f"== {os.path.basename(base)}  (surface {sizes['surface']} B, raw {sizes['raw']} B, n={a.n})")
+        print(f"   {'':8} {'Ginstr (−empty)':>24} {'wall ms (−empty)':>24} {'elab ms':>9} {'TC ms':>9} {'kernel ms':>9}")
+        for v in ["surface", "raw"]:
+            gi = stat(runs[v], "Ginstr", runs["empty"])
+            ms = stat(runs[v], "ms", runs["empty"])
+            el = stat(runs[v], "elaboration")[0]
+            tc = stat(runs[v], "typeclass inference")[0]
+            kc = stat(runs[v], "type checking")[0]
+            print(f"   {v:8} {gi[0]:9.2f} [{gi[1]:6.2f}, {gi[2]:6.2f}] {ms[0]:9.0f} [{ms[1]:6.0f}, {ms[2]:6.0f}] "
+                  f"{el:9.1f} {tc:9.1f} {kc:9.1f}")
         sys.stdout.flush()
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
