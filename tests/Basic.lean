@@ -40,12 +40,12 @@ def t9 : (o : Option Nat) → Nat := raw⟦ fun o : (@Option.{0} @Nat) =>
   cases o with h { none => 0 | some x => x } ⟧
 #print t9
 
--- iflet
-def getD (o : Option Nat) : Nat := raw⟦ iflet some x := o then x else 42 ⟧
+-- if_let
+def getD (o : Option Nat) : Nat := raw⟦ if_let some x := o then x else 42 ⟧
 example : getD (some 3) = 3 := rfl
 example : getD none = 42 := rfl
 
-def t10 (o : Option Nat) : Nat := raw⟦ iflet some x := o with h then x else 42 ⟧
+def t10 (o : Option Nat) : Nat := raw⟦ if_let some x := o with h then x else 42 ⟧
 #print t10
 
 -- dependent motive

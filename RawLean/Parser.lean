@@ -192,7 +192,7 @@ where
     if ce < e then go acc (ce+1) else acc
 
 def keywords : List String :=
-  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "iflet",
+  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "if_let",
    "as", "with", "return", "then", "else"]
 
 /-- Is the next token the keyword `kw` (and not a longer identifier)? -/
@@ -400,7 +400,7 @@ def instForall (e : Expr) (args : Array Expr) : Expr := Id.run do
   for a in args do e := e.bindingBody!.instantiate1 a
   return e
 
-/-- Information about the major premise of a `cases`/`iflet`. -/
+/-- Information about the major premise of a `cases`/`if_let`. -/
 structure MajorInfo where
   ind : InductiveVal
   us : List Level
@@ -469,7 +469,7 @@ partial def parseTerm (exp : Exp) : M Expr := do
       | "Sort" => let ls ← parseLevelsOpt e; return mkSort (ls.headD .zero)
       | "Type" => let ls ← parseLevelsOpt e; return mkSort (mkLevelSucc (ls.headD .zero))
       | "cases" => advance 5; parseCases exp
-      | "iflet" => advance 5; parseIfLet exp
+      | "if_let" => advance 6; parseIfLet exp
       | _ =>
         let n := mkNameOf inp p e
         setPos (skipWs inp e)
@@ -722,7 +722,7 @@ partial def parseProj : M Expr := do
   let t ← parseTerm none
   return .proj n i t
 
-/-- Parse the `[as y…] [with h] [return T]` clauses of `cases`/`iflet`. Returns the major
+/-- Parse the `[as y…] [with h] [return T]` clauses of `cases`/`if_let`. Returns the major
 premise info, the `with` name and the motive body (relative to depth `d` + motive binders). -/
 partial def parseClauses (d : Nat) (major : Expr) (exp : Exp) (ctorHint : String) :
     M (MajorInfo × Option Name × Expr) := do
@@ -839,7 +839,7 @@ partial def parseIfLet (exp : Exp) : M Expr := do
   while !(← nextIsTok ":=") do fieldNames := fieldNames.push (← readBinderName)
   advance 2
   let major ← parseTerm none
-  let (mi, h?, T) ← parseClauses d major exp "iflet"
+  let (mi, h?, T) ← parseClauses d major exp "if_let"
   let h := h?.getD .anonymous
   let ctor ← resolveCtor mi.ind ctorName
   unless fieldNames.size == ctor.numFields do
@@ -865,17 +865,17 @@ partial def parseIfLet (exp : Exp) : M Expr := do
   let nc := mi.ind.ctors.length
   let mut minorTys := #[]
   for j in [0:nc] do
-    let .forallE _ dom body _ := cty | err "iflet: unexpected casesOn type"
+    let .forallE _ dom body _ := cty | err "if_let: unexpected casesOn type"
     minorTys := minorTys.push (dom.lowerLooseBVars j j)
     cty := body
   -- then-branch
   expectTok "then"
   let mut t := minorTys[k]!
   for fn in fieldNames do
-    let .forallE _ dom body _ := t | err "iflet: unexpected minor premise type"
+    let .forallE _ dom body _ := t | err "if_let: unexpected minor premise type"
     pushBinder { name := fn, type := dom }
     t := body
-  let .forallE _ kDom tBody _ := t.headBeta | err "iflet: unexpected minor premise type"
+  let .forallE _ kDom tBody _ := t.headBeta | err "if_let: unexpected minor premise type"
   pushBinder { name := (Name.mkSimple "k✝"), type := kDom }
   let a ← parseTerm (some (pure tBody))
   let thenAlt := mkLambdas (← popBinders (fieldNames.size + 1)) a
@@ -894,10 +894,10 @@ partial def parseIfLet (exp : Exp) : M Expr := do
     let mut mt := minorTys[j]!
     let mut bs := #[]
     for _ in [0:(← getConstInfoCtor mi.ind.ctors[j]!).numFields] do
-      let .forallE n dom body bi := mt | err "iflet: unexpected minor premise type"
+      let .forallE n dom body bi := mt | err "if_let: unexpected minor premise type"
       bs := bs.push { name := n, type := dom, bi : Binder }
       mt := body
-    let .forallE n kDom _ _ := mt.headBeta | err "iflet: unexpected minor premise type"
+    let .forallE n kDom _ _ := mt.headBeta | err "if_let: unexpected minor premise type"
     bs := bs.push { name := n, type := kDom }
     let proof := mkApp3 (.const ``Nat.ne_of_beq_eq_false []) (mkRawNatLit j) (mkRawNatLit k)
       (mkApp2 (.const ``Eq.refl [1]) (.const ``Bool []) (.const ``Bool.false []))

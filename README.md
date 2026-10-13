@@ -40,7 +40,7 @@ t ::= x                              local variable (raw binder, or local from t
     | ?(tac) | ?(tac) : t            hole solved right away by the tactic `tac`
     | ?[] | ?[] : t                  instance, found by typeclass resolution right away
     | cases t [as y…] [with h] [return T] { c₁ x… => t | c₂ y… => t … }
-    | iflet c x… := t [as y…] [with h] [return T] then t else t
+    | if_let c x… := t [as y…] [with h] [return T] then t else t
 
 l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 ```
@@ -55,7 +55,7 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
   for a dependent `return T`. Without `return`, the motive is the expected type, generalized over
   (syntactic) occurrences of the major premise.
   `with h` binds `h : T.ctorIdx x = k` in the alternative for the `k`-th constructor.
-* `iflet` compiles to a single `T.casesOn` where all other constructors share one else branch
+* `if_let` compiles to a single `T.casesOn` where all other constructors share one else branch
   (continuation-passing style, the else branch occurs once). `with h` binds
   `h : T.ctorIdx x ≠ k` in the else branch.
 * Holes become synthetic-opaque goals in the local context of the enclosing binders. Binders are
@@ -66,7 +66,7 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 ## Entry points
 
 * `raw⟦ … ⟧` — term elaborator; use with `refine` if it has holes.
-* `raw_refine raw⟦ … ⟧` — tactic in `sym =>` mode; holes become `sym` goals (sharing the parent
+* `raw_refine⟦ … ⟧` — tactic in `sym =>` mode; holes become `sym` goals (sharing the parent
   goal's grind state). Binder types and hole types are hash-consed with Sym's `shareCommon` as
   they are created, once per binder rather than once per hole, so the holes' local contexts
   satisfy the `SymM` invariants (checked under `set_option sym.debug true`).
@@ -106,12 +106,12 @@ theorem comm : raw⟦ ∀ (x y : @Rat), (@Eq.{1} @Rat ($addQ x y) ($addQ y x)) �
 -- Pattern matching
 def pred' : Nat → Nat := raw⟦ fun n : @Nat => cases n { zero => 0 | succ m => m } ⟧
 def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
-  iflet cons x _ := l with h then x else d ⟧              -- h : l.ctorIdx ≠ 1
+  if_let cons x _ := l with h then x else d ⟧              -- h : l.ctorIdx ≠ 1
 
 -- A VC: one raw proof skeleton, holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
   sym =>
-    raw_refine raw⟦
+    raw_refine⟦
       let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
       fun (a b : @Nat) => (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a))
         (@LE.le.{0} @Nat ?[] a ($add a b)) ?comm ?le) ⟧

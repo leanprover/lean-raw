@@ -31,5 +31,5 @@ for i in reversed(range(K)):
 proof = "@True.intro"
 for i in reversed(range(K)):
     proof = f"fun x{i} : @Nat => (@And.intro {conj(f'x{i}')} $r{i+1} {conjProof(f'x{i}', i)} {proof})"
-print(f"\ntheorem t : raw⟦ $r0 ⟧ := by\n  sym =>\n    raw_refine raw⟦ {proof} ⟧")
+print(f"\ntheorem t : raw⟦ $r0 ⟧ := by\n  sym =>\n    raw_refine⟦ {proof} ⟧")
 print("    repeat finish")

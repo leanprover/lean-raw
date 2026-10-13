@@ -15,7 +15,7 @@ open Lean Meta
 namespace RawLean.Delab
 
 def keywords : Std.HashSet String := Std.HashSet.ofList
-  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "iflet",
+  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "if_let",
    "as", "with", "return", "then", "else", "_"]
 
 def isIdent (s : String) : Bool :=

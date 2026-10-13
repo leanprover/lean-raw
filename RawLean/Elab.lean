@@ -50,8 +50,8 @@ def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
 
 /-- Parse the raw block `stx` (a `rawTerm`). -/
 def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true)
-    (prep : Expr → MetaM Expr := pure) : TermElabM Result := do
-  let body := stx[1]
+    (prep : Expr → MetaM Expr := pure) (bodyIdx := 1) : TermElabM Result := do
+  let body := stx[bodyIdx]
   let some pos := body.getPos? | throwError "raw block without position"
   parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas) prep
     (some (← mkRunTac))

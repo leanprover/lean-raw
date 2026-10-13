@@ -30,21 +30,21 @@ raw_meta $eqQ := raw⟦ (@Eq.{1} @Rat) ⟧
 
 theorem comm1 : raw⟦ ∀ (x y : @Rat), ($eqQ ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
 
--- 5. Pattern matching: `cases` (all constructors) and `iflet` (one constructor + else).
+-- 5. Pattern matching: `cases` (all constructors) and `if_let` (one constructor + else).
 def pred' : Nat → Nat := raw⟦ fun n : @Nat => cases n { zero => 0 | succ m => m } ⟧
 
 def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
-  iflet cons x _ := l then x else d ⟧
+  if_let cons x _ := l then x else d ⟧
 
 -- `with h` binds the constructor index of the scrutinee
 def headOr' (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
-  iflet cons x _ := l with h then x else d ⟧
+  if_let cons x _ := l with h then x else d ⟧
 
 -- 6. A proof with holes, solved in `sym =>` mode: one `raw_refine`, then sym tactics on all
 -- goals (which share the local context of the binders above them).
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ (a ≤ a + b) := by
   sym =>
-    raw_refine raw⟦
+    raw_refine⟦
       let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
       fun (a b : @Nat) =>
         (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a)) (@LE.le.{0} @Nat ?[] a ($add a b))
