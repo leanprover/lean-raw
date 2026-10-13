@@ -57,3 +57,14 @@ theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
 
 -- 8. Getting raw syntax for an existing term.
 #show_raw fun (x : Rat) => x * x + 3 / 4
+
+-- 9. Meta-lets under binders: operations and numerals in an abstract ring. The meta-lets
+-- mention the bound `R` (and `?[]` finds instances via the local `[CommRing R]`).
+def twice : {R : Type} → [Lean.Grind.CommRing R] → R → R := raw⟦
+  fun {R : Type} [inst : (@Lean.Grind.CommRing.{0} R)] =>
+    let $add := (@HAdd.hAdd.{0,0,0} R R R ?[]);
+    let $mul := (@HMul.hMul.{0,0,0} R R R ?[]);
+    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n ?[]);
+    fun x : R => ($add ($mul ($num 2) x) ($num 1)) ⟧
+
+example {R : Type} [Lean.Grind.CommRing R] (x : R) : twice x = 2 * x + 1 := rfl

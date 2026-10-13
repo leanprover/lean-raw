@@ -99,6 +99,14 @@ def poly : Rat → Rat → Rat := raw⟦
   … ($q 3) … ($q 42) …
 -- (Mathlib's ℝ numerals need more literals: `($ofNat 865 864 863)`, see `#show_raw`)
 
+-- Meta-lets under binders, e.g. operations and numerals in an abstract ring
+def twice : {R : Type} → [Lean.Grind.CommRing R] → R → R := raw⟦
+  fun {R : Type} [inst : (@Lean.Grind.CommRing.{0} R)] =>
+    let $add := (@HAdd.hAdd.{0,0,0} R R R ?[]);       -- instances from the local `inst`
+    let $mul := (@HMul.hMul.{0,0,0} R R R ?[]);
+    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n ?[]);
+    fun x : R => ($add ($mul ($num 2) x) ($num 1)) ⟧
+
 -- File-level meta-lets, shared by many declarations
 raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
 theorem comm : raw⟦ ∀ (x y : @Rat), (@Eq.{1} @Rat ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
@@ -127,8 +135,6 @@ theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
 
 ## Next steps
 
-* Delab: meta-lets for *open* subterms, placed at binder depth (TauCeti's raw file is mostly
-  repeated instance chains and numerals over `R`; also the 0.14% too-large Mathlib terms).
 * `raw_def` / `raw_theorem`: parse and `addDecl` directly, bypassing the `def` pipeline.
 * Hash-cons while parsing (Sym invariants, kernel sharing).
 * Maybe: literal arithmetic `{n - 1}` in meta-lets (for now: explicit literal parameters).
