@@ -662,7 +662,11 @@ partial def parseClauses (d : Nat) (major : Expr) (exp : Exp) (ctorHint : String
       discard <| popBinders nb
       pure T
     else match exp with
-      | some ex => pure ((← ex).liftLooseBVars 0 nb)
+      | some ex =>
+        -- generalize the expected type over the major premise (like `match` does)
+        let m := major.liftLooseBVars 0 nb
+        pure <| ((← ex).liftLooseBVars 0 nb).replace fun e =>
+          if e == m then some (mkBVar 0) else none
       | none => err m!"{ctorHint}: cannot infer the motive, use `return T`"
   return (mi, h?, T)
 

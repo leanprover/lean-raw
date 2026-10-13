@@ -15,3 +15,14 @@ theorem s2 : ∀ a b : Nat, a + b = b + a ∧ a * 1 = a := by
       fun (a b : @Nat) => (@And.intro ($eq ($add a b) ($add b a)) ($eq ($mul a (@OfNat.ofNat.{0} @Nat 1 (@instOfNatNat 1))) a) ?l ?r) ⟧
     finish
     finish
+
+-- holes inside `cases` alternatives, with the `ctorIdx` hypothesis in scope
+theorem s3 : ∀ n : Nat, n = 0 ∨ 0 < n := by
+  sym =>
+    raw_refine raw⟦
+      let $z := (@OfNat.ofNat.{0} @Nat 0 (@instOfNatNat 0));
+      fun n : @Nat => cases n with h { zero => ?zero | succ m => ?succ } ⟧
+    · apply Or.inl
+      finish
+    · apply Or.inr
+      finish

@@ -49,7 +49,8 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
   defines a meta-let for all later raw blocks of the file.
 * `cases` compiles to `T.casesOn`. Alternatives may come in any order; constructor names may be
   short (`succ`) or qualified (`@Nat.succ`). `as i… y` names the motive's index and major binders
-  for a dependent `return T`. Without `return`, the motive is the (constant) expected type.
+  for a dependent `return T`. Without `return`, the motive is the expected type, generalized over
+  (syntactic) occurrences of the major premise.
   `with h` binds `h : T.ctorIdx x = k` in the alternative for the `k`-th constructor.
 * `iflet` compiles to a single `T.casesOn` where all other constructors share one else branch
   (continuation-passing style, the else branch occurs once). `with h` binds
