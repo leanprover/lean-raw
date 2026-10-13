@@ -87,6 +87,10 @@ modulo `mdata`).
     of `Nat.AtLeastTwo` instances mentioning `864` and `863`;
   * open subterms (such as `P x`) are not shared.
 
+  Shared numerals are now handled: closed subterms that differ only in their literals become a
+  parametric meta-let, e.g. `($ofNat 865 864 863)`. That halves the synthetic ℝ files (61 kB →
+  31 kB for N = 80). It does not help TauCeti (872 kB), where numerals and instance chains
+  mention the bound ring `R` and so are open terms.
   Both could be addressed: a numeral helper in the format, and delaborator meta-lets placed at
   binder depth. The latter is also needed to delaborate the 0.14% of Mathlib terms that are
   currently too large.

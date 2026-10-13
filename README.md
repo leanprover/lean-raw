@@ -77,6 +77,19 @@ delaborator and compares elaboration of the surface file with the raw file.
 
 Results: [`bench/RESULTS.md`](bench/RESULTS.md).
 
+## Next steps
+
+* Delab: meta-lets for *open* subterms, placed at binder depth (TauCeti's raw file is mostly
+  repeated instance chains and numerals over `R`; also the 0.14% too-large Mathlib terms).
+* `raw_def` / `raw_theorem`: parse and `addDecl` directly, bypassing the `def` pipeline.
+* Hash-cons while parsing (Sym invariants, kernel sharing).
+* `sym` holes: preprocess a shared local context prefix once, not once per hole.
+* Maybe: literal arithmetic `{n - 1}` in meta-lets (for now: explicit literal parameters).
+* Core: make `blockImplicitLambda` extensible (now: macro to `no_implicit_lambda%`).
+* Parser: name/constant cache keyed by source bytes.
+* `raw_meta` across imports (persistent extension)?
+* Benchmarks: VC-generator-style workloads; a `raw_def` floor.
+
 ## Tests
 
 `lake build && lake env lean tests/Basic.lean && lake env lean tests/Sym.lean`

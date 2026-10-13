@@ -69,18 +69,104 @@ def isAtomic : Expr → Bool
   | .bvar .. | .fvar .. | .mvar .. | .sort .. | .const .. | .lit .. => true
   | _ => false
 
+/-! ## Sharing modulo literals
+
+Closed subterms that only differ in their natural number literals (e.g. Mathlib numerals
+`OfNat.ofNat ℝ 865 (instOfNatAtLeastTwo 865 … 864 … 863 …)`) are bound by a parametric meta-let
+`let $ofNat := fun (n n_1 n_2 : @Nat) => …;` and printed as `($ofNat 865 864 863)`. Literal
+positions that are equal in all uses share a parameter; positions that are constant stay literal.
+-/
+
+def litMarker : Expr := .const `_raw_lit []
+
+/-- Replace the natural number literals in `e` by `litMarker` (in a fixed traversal order),
+returning the skeleton, the literals and the number of non-literal nodes. Fails if `e` has more
+than `budget` nodes or no literals. -/
+def abstractLits (e : Expr) (budget := 200) : Option (Expr × Array Nat × Nat) :=
+  match (go e).run (#[], budget) with
+  | some (e', ls, n) => if ls.isEmpty then none else some (e', ls, budget - n - ls.size)
+  | none => none
+where
+  go (e : Expr) : StateT (Array Nat × Nat) Option Expr := do
+    let (ls, n) ← get
+    if n == 0 then failure
+    set (ls, n - 1)
+    match e with
+    | .lit (.natVal v) => modify (fun (ls, n) => (ls.push v, n)); return litMarker
+    | .app f a => return .app (← go f) (← go a)
+    | .lam x t b bi => return .lam x (← go t) (← go b) bi
+    | .forallE x t b bi => return .forallE x (← go t) (← go b) bi
+    | .letE x t v b nd => return .letE x (← go t) (← go v) (← go b) nd
+    | .proj s i e => return .proj s i (← go e)
+    | e => return e
+
+/-- A literal position of a pattern: a constant literal or a parameter index. -/
+inductive LitPos where
+  | const (v : Nat)
+  | param (p : Nat)
+  deriving Inhabited, BEq
+
+/-- Inverse of `abstractLits`: fill the markers, either with a literal (`.inl v`) or with
+parameter `p` (`.inr p`) of `np` parameters bound outside of `sk`. -/
+def fillLits (sk : Expr) (pos : Array LitPos) (np : Nat) : Expr :=
+  (go sk 0).run' 0
+where
+  go (e : Expr) (d : Nat) : StateM Nat Expr := do
+    match e with
+    | .const `_raw_lit [] =>
+      let i ← modifyGet fun i => (i, i+1)
+      match pos[i]! with
+      | .const v => return mkRawNatLit v
+      | .param p => return mkBVar (d + np - 1 - p)
+    | .app f a => return .app (← go f d) (← go a d)
+    | .lam x t b bi => return .lam x (← go t d) (← go b (d+1)) bi
+    | .forallE x t b bi => return .forallE x (← go t d) (← go b (d+1)) bi
+    | .letE x t v b nd => return .letE x (← go t d) (← go v d) (← go b (d+1)) nd
+    | .proj s i e => return .proj s i (← go e d)
+    | e => return e
+
+/-- A parametric sharing pattern. -/
+structure LitPattern where
+  pos : Array LitPos
+  nparams : Nat
+
+def mkLitPattern (vs : Array (Array Nat)) : LitPattern := Id.run do
+  let len := vs[0]!.size
+  let col (i : Nat) : Array Nat := vs.map (·[i]!)
+  let mut pos : Array LitPos := #[]
+  let mut np := 0
+  for i in [0:len] do
+    let c := col i
+    if c.all (· == c[0]!) then
+      pos := pos.push (.const c[0]!)
+    else
+      match (List.range i).find? (fun j => col j == c) with
+      | some j => pos := pos.push pos[j]!
+      | none => pos := pos.push (.param np); np := np + 1
+  return { pos, nparams := np }
+
+structure CountState where
+  counts : Std.HashMap Expr Nat := {}
+  visitedOpen : Std.HashSet Expr := {}
+  /-- literal vectors per skeleton -/
+  skeletons : Std.HashMap Expr (Std.HashSet (Array Nat)) := {}
+
 /-- Count occurrences of closed subterms. Open subterms are visited only once (by structural
 equality), which keeps this linear in the DAG size; closed terms below a repeated open term then
-count once. -/
-partial def countOcc (e : Expr) : StateM (Std.HashMap Expr Nat × Std.HashSet Expr) Unit := do
+count once. Also records the literal skeletons of small closed terms. -/
+partial def countOcc (e : Expr) : StateM CountState Unit := do
   if isAtomic e then return
   if !e.hasLooseBVars then
-    let c := (← get).1.getD e 0
-    modify fun (m, s) => (m.insert e (c+1), s)
+    let c := (← get).counts.getD e 0
+    modify fun s => { s with counts := s.counts.insert e (c+1) }
     if c > 0 then return
+    if let some (sk, ls, nodes) := abstractLits e then
+      if nodes ≥ 4 then
+        let vs := ((← get).skeletons.getD sk {}).insert ls
+        modify fun s => { s with skeletons := s.skeletons.insert sk vs }
   else
-    if (← get).2.contains e then return
-    modify fun (m, s) => (m, s.insert e)
+    if (← get).visitedOpen.contains e then return
+    modify fun s => { s with visitedOpen := s.visitedOpen.insert e }
   match e with
   | .app f a => countOcc f; countOcc a
   | .lam _ t b _ | .forallE _ t b _ => countOcc t; countOcc b
@@ -101,6 +187,7 @@ structure PState where
   defs : Std.HashMap Expr String := {}
   defOut : String := ""
   defNames : Std.HashSet String := {}
+  patterns : Std.HashMap Expr LitPattern := {}
   /-- abort when the output exceeds this many bytes (0: unlimited) -/
   maxBytes : Nat := 0
 
@@ -132,12 +219,15 @@ def pushName (n : Name) : PM String := do
 def popName : PM Unit := modify fun st =>
   { st with used := st.used.erase st.names.back!, names := st.names.pop }
 
-def shareName (e : Expr) : PM String := do
-  let base := match e.getAppFn with
-    | .const n _ => match n with | .str _ s => if isIdent s then s else "s" | _ => "s"
-    | .lam .. => "fn"
-    | .forallE .. => "ty"
-    | _ => "s"
+def shareBase (e : Expr) : String :=
+  match e.getAppFn with
+  | .const n _ => match n with | .str _ s => if isIdent s then s else "s" | _ => "s"
+  | .lam .. => "fn"
+  | .forallE .. => "ty"
+  | _ => "s"
+
+def shareName (e : Expr) (base? : Option String := none) : PM String := do
+  let base := base?.getD (shareBase e)
   let st ← get
   let mut cand := base
   let mut i := 1
@@ -154,12 +244,34 @@ def isShared (e : Expr) : PM Bool := do
 mutual
 
 partial def pr (e : Expr) : PM Unit := do
-  if (← isShared e) then emit ("$" ++ (← defOf e)) else prCore e
+  if (← isShared e) then emit ("$" ++ (← defOf e)) else
+  if !(← get).patterns.isEmpty && !isAtomic e && !e.hasLooseBVars then
+    if let some (sk, ls, _) := abstractLits e then
+      if let some pat := (← get).patterns[sk]? then
+        if let some args := patArgs pat ls then
+          let fn := (List.range pat.nparams).foldr (init := fillLits sk pat.pos pat.nparams)
+            fun _ b => .lam `n (.const ``Nat []) b .default
+          emit ("($" ++ (← defOf fn (base? := shareBase e)))
+          for a in args do emit (" " ++ toString a)
+          emit ")"
+          return
+  prCore e
+where
+  /-- the parameter values for literals `ls`, if they fit the pattern -/
+  patArgs (pat : LitPattern) (ls : Array Nat) : Option (Array Nat) := Id.run do
+    let mut args : Array (Option Nat) := Array.replicate pat.nparams none
+    for i in [0:ls.size] do
+      match pat.pos[i]! with
+      | .const v => if v != ls[i]! then return none
+      | .param p => match args[p]! with
+        | some v => if v != ls[i]! then return none
+        | none => args := args.set! p (some ls[i]!)
+    return args.mapM id
 
 /-- Return the meta-let name for the shared closed term `e`, emitting its definition if needed. -/
-partial def defOf (e : Expr) : PM String := do
+partial def defOf (e : Expr) (base? : Option String := none) : PM String := do
   if let some n := (← get).defs[e]? then return n
-  let name ← shareName e
+  let name ← shareName e base?
   let saved ← get
   modify fun st => { st with out := "", names := #[] }
   prCore e
@@ -274,13 +386,17 @@ partial def stripMData (e : Expr) : Expr :=
     | _ => none
 
 /-- Print `e` in raw syntax. With `share := true`, repeated closed subterms become meta-lets. -/
-def exprToRaw (e : Expr) (share := true) (maxBytes := 0) : MetaM String := do
+def exprToRaw (e : Expr) (share := true) (maxBytes := 0) (litPatterns := true) : MetaM String := do
   let e := stripMData e
-  let counts := if share then (countOcc e |>.run ({}, {})).2.1 else {}
+  let cs := if share then (countOcc e |>.run {}).2 else {}
+  let counts := cs.counts
+  let mut patterns := {}
+  for (sk, vs) in cs.skeletons do
+    if litPatterns && vs.size ≥ 2 then patterns := patterns.insert sk (mkLitPattern vs.toArray)
   let mut used : Std.HashMap String Nat := {}
   for decl in (← getLCtx) do
     used := used.insert (localToRaw decl.userName) 1
-  let ((), st) ← (pr e).run { counts, used, maxBytes }
+  let ((), st) ← (pr e).run { counts, used, maxBytes, patterns }
   return st.defOut ++ st.out
 
 end RawLean.Delab
