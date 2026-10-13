@@ -55,15 +55,18 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 * `iflet` compiles to a single `T.casesOn` where all other constructors share one else branch
   (continuation-passing style, the else branch occurs once). `with h` binds
   `h : T.ctorIdx x ≠ k` in the else branch.
-* Holes become synthetic-opaque goals in the local context of the enclosing binders (created via
-  delayed assignment, like `mkLambdaFVars` would). Holes at the same binder depth share their
-  local context.
+* Holes become synthetic-opaque goals in the local context of the enclosing binders. Binders are
+  turned into free variables once (lazily) and all holes below them share that local context. The
+  term contains `?n x₁ … xₙ` with `?n` delayed-assigned to the hole, built directly from the
+  binder stack (what `elimMVarDeps` would produce, without its dependency analysis).
 
 ## Entry points
 
 * `raw⟦ … ⟧` — term elaborator; use with `refine` if it has holes.
-* `raw_refine raw⟦ … ⟧` — tactic in `sym =>` mode; holes become `sym` goals (preprocessed with
-  `Sym.preprocessMVar`, sharing the parent goal's grind state).
+* `raw_refine raw⟦ … ⟧` — tactic in `sym =>` mode; holes become `sym` goals (sharing the parent
+  goal's grind state). Binder types and hole types are hash-consed with Sym's `shareCommon` as
+  they are created, once per binder rather than once per hole, so the holes' local contexts
+  satisfy the `SymM` invariants (checked under `set_option sym.debug true`).
 * `raw_meta $m := raw⟦ … ⟧` — file-level meta-let.
 * `#show_raw t`, `#show_raw_decl c` — delaborate into raw syntax (`RawLean/Delab.lean`). Closed
   subterms that occur more than once become meta-lets.
@@ -83,12 +86,12 @@ Results: [`bench/RESULTS.md`](bench/RESULTS.md).
   repeated instance chains and numerals over `R`; also the 0.14% too-large Mathlib terms).
 * `raw_def` / `raw_theorem`: parse and `addDecl` directly, bypassing the `def` pipeline.
 * Hash-cons while parsing (Sym invariants, kernel sharing).
-* `sym` holes: preprocess a shared local context prefix once, not once per hole.
 * Maybe: literal arithmetic `{n - 1}` in meta-lets (for now: explicit literal parameters).
-* Core: make `blockImplicitLambda` extensible (now: macro to `no_implicit_lambda%`).
 * Parser: name/constant cache keyed by source bytes.
 * `raw_meta` across imports (persistent extension)?
-* Benchmarks: VC-generator-style workloads; a `raw_def` floor.
+* Benchmarks: real VC-generator workloads; a `raw_def` floor.
+* `sym`: hole terms are `?n x₁ … xₙ` (O(depth) per hole, so quadratic for deep VCs); `finish`
+  per goal also grows with depth.
 
 ## Tests
 

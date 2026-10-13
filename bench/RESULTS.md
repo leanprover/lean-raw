@@ -62,9 +62,20 @@ is ≈ 1.5% of the samples; the rest of the raw file's cost is Lean's declaratio
 
 ## Holes
 
-200 holes under 50 binders (`raw_refine` in `sym =>` mode, each goal closed by `finish`):
-elaboration of statement and raw term 56 ms, all `finish` calls together 145 ms. Holes at the
-same depth share free variables and local context.
+`gen/holes.py K 5`: VC-shaped statement `∀ x0, C0 ∧ ∀ x1, C1 ∧ …` with K levels and 5 conjuncts
+each. The raw proof leaves one hole per conjunct (5K holes at depths 1..K), refined with
+`raw_refine` in `sym =>` mode. Times are for `raw_refine` alone.
+
+| K (holes) | per hole: `elimMVarDeps` + `Sym.preprocessMVar` (first version) | shared context, direct `?n xs` |
+|---:|---:|---:|
+| 200 (1000) | 111 ms | 33 ms |
+| 400 (2000) | 553 ms | 77 ms |
+| 800 (4000) | — | 196 ms |
+
+For comparison, `set_option raw.sym.preprocessPerHole true` (direct `?n xs`, but
+`Sym.preprocessMVar` per hole): 49 / 151 / 494 ms. What remains is O(depth) per hole, for the
+`?n x₁ … xₙ` application and `?n`'s type, which is inherent to the delayed-assignment encoding.
+Closing all goals with `finish` takes 0.33 / 1.26 / 4.85 s.
 
 ## Delaborator roundtrip
 

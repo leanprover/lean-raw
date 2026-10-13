@@ -72,3 +72,10 @@ theorem t13 : ∀ n : Nat, n + 0 = n := by
 -- implicit binders in the expected type: no implicit lambda is inserted around `raw⟦⟧`
 def t14 : ∀ {α : Type} [Inhabited α], α := raw⟦ fun {α : Type} [inst : (@Inhabited.{1} α)] => (@Inhabited.default.{1} α inst) ⟧
 #print t14
+
+-- holes under `let` / `have` binders
+theorem t15 : ∀ n : Nat, n + 0 = n := by
+  refine raw⟦ fun n : @Nat => let m : @Nat := n; have k : @Nat := m; ?h ⟧
+  case h =>
+    show n + 0 = n
+    rfl

@@ -16,15 +16,43 @@ namespace RawLean
 becomes a new goal. Only available in `sym =>` mode. -/
 syntax (name := symRawRefine) "raw_refine " rawTerm : grind
 
+/-- Option to compare against the naive approach (`Sym.preprocessMVar` on every hole). -/
+register_option raw.sym.preprocessPerHole : Bool := {
+  defValue := false
+  descr := "raw_refine: preprocess each hole's local context separately (for benchmarking)"
+}
+
 @[grind_tactic symRawRefine] def evalSymRawRefine : GrindTactic := fun stx => do
   ensureSym
   let goal ← getMainGoal
-  let r ← goal.mvarId.withContext do
-    parseRawStx stx[1] (← goal.mvarId.getType)
+  if raw.sym.preprocessPerHole.get (← getOptions) then
+    let r ← goal.mvarId.withContext do
+      parseRawStx stx[1] (← goal.mvarId.getType)
+    goal.mvarId.assign r.expr
+    let goals ← liftSymM <| r.holes.mapM fun m => do
+      return { goal with mvarId := (← Sym.preprocessMVar m) }
+    replaceMainGoal goals.toList
+    return
+  -- The goal's local context already satisfies the `SymM` invariants. The parser applies
+  -- `shareCommon` to each binder it materializes (once per binder, not once per hole) and to
+  -- each hole type, so the holes' local contexts share the preprocessed prefix.
+  let r ← liftSymM do
+    let symCtx ← read
+    let stRef ← IO.mkRef (← get)
+    let prep : Expr → MetaM Expr := fun e => do
+      let (r, s) ← StateRefT'.run (ReaderT.run (Sym.preprocessExpr e) symCtx) (← stRef.get)
+      stRef.set s
+      return r
+    let r ← goal.mvarId.withContext do
+      parseRawStx stx[1] (← goal.mvarId.getType) (prep := prep)
+    set (← stRef.get)
+    return r
   goal.mvarId.assign r.expr
-  let goals ← liftSymM <| r.holes.mapM fun m => do
-    let m ← Sym.preprocessMVar m
-    return { goal with mvarId := m }
-  replaceMainGoal goals.toList
+  if Sym.sym.debug.get (← getOptions) then
+    liftSymM <| r.holes.forM fun (m : MVarId) => m.withContext do
+      m.checkMaxShared "raw_refine hole"
+      for decl in (← getLCtx) do
+        decl.type.checkMaxShared s!"raw_refine local {decl.userName}"
+  replaceMainGoal (r.holes.toList.map fun m => { goal with mvarId := m })
 
 end RawLean

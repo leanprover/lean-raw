@@ -36,6 +36,10 @@ structure Ctx where
   allowHoles : Bool
   /-- File-level meta-lets (closed terms), see `raw_meta`. -/
   globalMetas : NameMap Expr
+  /-- Applied to the types (and values) of materialized binders and to hole types, e.g. Sym's
+  `shareCommon`. Since binders are materialized once per depth, holes under the same binders
+  share the preprocessed local context. -/
+  prep : Expr → MetaM Expr := pure
 
 structure State where
   stack : Array Binder := #[]
@@ -252,13 +256,14 @@ def materialize (d : Nat) : M Unit := do
   let mut linsts := s.linsts
   for i in [s.fvars.size:d] do
     let b := s.stack[i]!
-    let ty := b.type.instantiateRev fvars
+    let prep := (← read).prep
+    let ty ← prep (b.type.instantiateRev fvars)
     let fid ← mkFreshFVarId
     let lctx := lctxs.back!
     let name := if b.name.isAnonymous then (Name.mkSimple "x✝") else b.name
-    let lctx := match b.value? with
-      | some v => lctx.mkLetDecl fid name ty (v.instantiateRev fvars) b.nondep
-      | none => lctx.mkLocalDecl fid name ty b.bi
+    let lctx ← match b.value? with
+      | some v => pure <| lctx.mkLetDecl fid name ty (← prep (v.instantiateRev fvars)) b.nondep
+      | none => pure <| lctx.mkLocalDecl fid name ty b.bi
     let mut li := linsts.back!
     if b.bi.isInstImplicit then
       if let some className ← withLCtx lctx li (isClass? ty) then
@@ -285,16 +290,34 @@ def whnfAt (d : Nat) (e : Expr) : M Expr :=
 def getLevelAt (d : Nat) (e : Expr) : M Level :=
   withAt d fun xs => do instantiateLevelMVars (← getLevel (e.instantiateRev xs))
 
-/-- Make a hole `?name : ty` (relative to the current stack). -/
+/-- Make a hole `?name : ty` (relative to the current stack).
+
+The hole `?m` lives in the local context of the materialized binder stack `xs` (shared by all
+holes at that depth). In the term we put `?n x₁ … xₙ` (as bound variables), where `?n : ∀ xs, ty`
+lives in the outer context and is delayed-assigned to `?m`. This is what `elimMVarDeps` would
+produce for a synthetic opaque `?m`, but we build `?n`'s type directly from the binder stack in
+O(depth), without `collectForwardDeps` and `abstract`. -/
 def mkHole (name : Name) (ty : Expr) : M Expr := do
   unless (← read).allowHoles do err "holes are not allowed here"
   let d ← depth
-  let (mvar, e) ← withAt d fun xs => do
-    let mvar ← mkFreshExprMVar (ty.instantiateRev xs) .syntheticOpaque name
-    if xs.isEmpty then return (mvar, mvar)
-    return (mvar, (← elimMVarDeps xs mvar).abstract xs)
+  let prep := (← read).prep
+  let mvar ← withAt d fun xs => do
+    mkFreshExprMVar (← prep (ty.instantiateRev xs)) .syntheticOpaque name
   modify fun s => { s with holes := s.holes.push mvar.mvarId! }
-  return e
+  if d == 0 then return mvar
+  let s ← get
+  -- `∀ xs, ty`, with `let` binders as `∀ x, let x := v; …` (see "Gruesome details" in
+  -- `Lean.MetavarContext`)
+  let auxType := s.stack.foldr (init := ty) fun b e =>
+    match b.value?, b.nondep with
+    | some v, false =>
+      .forallE b.name b.type ((Expr.letE b.name b.type v e false).liftLooseBVars 0 1) .default
+    | some _, true => .forallE b.name b.type e .default
+    | none, _ => .forallE b.name b.type e b.bi
+  let aux ← mkFreshExprMVarAt s.lctxs[0]! s.linsts[0]! auxType .syntheticOpaque
+    (numScopeArgs := d)
+  assignDelayedMVar aux.mvarId! (s.fvars.extract 0 d) mvar.mvarId!
+  return mkAppN aux ((Array.range d).reverse.map mkBVar)
 
 /-! ## Levels -/
 
@@ -829,10 +852,11 @@ structure Result where
   holes : Array MVarId
 
 def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr := none)
-    (allowHoles := true) (globalMetas : NameMap Expr := {}) : MetaM Result := do
+    (allowHoles := true) (globalMetas : NameMap Expr := {}) (prep : Expr → MetaM Expr := pure) :
+    MetaM Result := do
   let inp := input.toUTF8
   let posRef ← IO.mkRef (skipWs inp 0)
-  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas }
+  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep }
   let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
   let go : M Expr := do
     let e ← parseTerm (expectedType?.map pure)

@@ -1,4 +1,5 @@
 import RawLean
+set_option sym.debug true
 
 theorem s1 (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
   sym =>
@@ -26,3 +27,15 @@ theorem s3 : ∀ n : Nat, n = 0 ∨ 0 < n := by
       finish
     · apply Or.inr
       finish
+
+theorem s4 : ∀ n : Nat, n + 0 = n ∧ n * 1 = n := by
+  sym =>
+    raw_refine raw⟦
+      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat));
+      let $mul := (@HMul.hMul.{0,0,0} @Nat @Nat @Nat (@instHMul.{0} @Nat @instMulNat));
+      let $eq := (@Eq.{1} @Nat);
+      fun n : @Nat => let m : @Nat := n; have k : @Nat := m;
+        (@And.intro ($eq ($add n (@OfNat.ofNat.{0} @Nat 0 (@instOfNatNat 0))) n)
+                    ($eq ($mul n (@OfNat.ofNat.{0} @Nat 1 (@instOfNatNat 1))) n) ?a ?b) ⟧
+    finish
+    finish

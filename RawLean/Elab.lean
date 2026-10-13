@@ -33,11 +33,11 @@ initialize rawMetaExt : EnvExtension (NameMap Expr) ←
 def getGlobalMetas : CoreM (NameMap Expr) := return rawMetaExt.getState (← getEnv)
 
 /-- Parse the raw block `stx` (a `rawTerm`). -/
-def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true) :
-    MetaM Result := do
+def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true)
+    (prep : Expr → MetaM Expr := pure) : MetaM Result := do
   let body := stx[1]
   let some pos := body.getPos? | throwError "raw block without position"
-  parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas)
+  parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas) prep
 
 /-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
 expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are fully explicit). -/
