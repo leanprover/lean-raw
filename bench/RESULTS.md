@@ -91,9 +91,8 @@ modulo `mdata`).
   parametric meta-let, e.g. `($ofNat 865 864 863)`. That halves the synthetic ℝ files (61 kB →
   31 kB for N = 80). It does not help TauCeti (872 kB), where numerals and instance chains
   mention the bound ring `R` and so are open terms.
-  Both could be addressed: a numeral helper in the format, and delaborator meta-lets placed at
-  binder depth. The latter is also needed to delaborate the 0.14% of Mathlib terms that are
-  currently too large.
+  The remaining fix is delaborator meta-lets placed at binder depth, which are also needed to
+  delaborate the 0.14% of Mathlib terms that are currently too large.
 * Lean decides whether to insert implicit lambdas from the syntax kind, before any term
   elaborator runs, but after macro expansion. `raw⟦…⟧` is therefore a macro for
   `no_implicit_lambda% raw_core⟦…⟧`, so a raw term never gets implicit lambdas wrapped around it.
