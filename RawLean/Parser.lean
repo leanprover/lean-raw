@@ -1,0 +1,824 @@
+/-
+Raw Lean: a hand-written parser that turns the raw textual format directly into `Expr`.
+
+See `README.md` for the grammar. The parser builds terms with loose bound variables relative to
+its own binder stack (no free variables, no `abstract`/`mkLambdaFVars` on the hot path). Free
+variables for the binder stack are only created on demand ("materialized"), when type inference
+is needed (holes, `cases`, inferred `let` types) or when a hole has to be created in the right
+local context.
+-/
+import Lean
+
+open Lean Meta
+
+namespace RawLean
+
+/-- A binder on the parser's binder stack. `type` and `value?` are relative to the stack below. -/
+structure Binder where
+  name : Name
+  type : Expr
+  value? : Option Expr := none
+  nondep : Bool := false
+  bi : BinderInfo := .default
+  /-- Stack index previously bound to `name`, restored when this binder is popped. -/
+  shadowed? : Option Nat := none
+  deriving Inhabited
+
+structure Ctx where
+  input : ByteArray
+  posRef : IO.Ref Nat
+  /-- Byte offset of the input in the source file, for error positions. -/
+  srcOffset : Nat
+  allowHoles : Bool
+  /-- File-level meta-lets (closed terms), see `raw_meta`. -/
+  globalMetas : NameMap Expr
+
+structure State where
+  stack : Array Binder := #[]
+  names : Std.HashMap Name Nat := {}
+  /-- meta-let name ↦ value and the stack depth it is relative to -/
+  metas : Std.HashMap Name (Expr × Nat) := {}
+  /-- free variables for `stack[0:fvars.size]` -/
+  fvars : Array Expr := #[]
+  /-- `lctxs[i]` is the local context containing `fvars[0:i]`; `lctxs.size = fvars.size + 1` -/
+  lctxs : Array LocalContext
+  linsts : Array LocalInstances
+  holes : Array MVarId := #[]
+
+abbrev M := ReaderT Ctx (StateRefT State MetaM)
+
+/-! ## Errors -/
+
+def errAt (p : Nat) (msg : MessageData) : M α := do
+  let off := (← read).srcOffset
+  throwErrorAt (Syntax.ofRange ⟨⟨off + p⟩, ⟨off + p + 1⟩⟩) msg
+
+@[inline] def getPos : M Nat := do (← read).posRef.get
+@[inline] def setPos (p : Nat) : M Unit := do (← read).posRef.set p
+
+def err (msg : MessageData) : M α := do errAt (← getPos) msg
+
+/-! ## Lexing -/
+
+@[inline] def byteAt (inp : ByteArray) (i : Nat) : UInt8 :=
+  if h : i < inp.size then inp[i] else 0
+
+/-- Decode the UTF-8 character at `i`, returning it and its byte length. -/
+def decodeAt (inp : ByteArray) (i : Nat) : Char × Nat :=
+  let b0 := byteAt inp i
+  if b0 < 0x80 then (Char.ofNat b0.toNat, 1)
+  else if b0 < 0xE0 then
+    let c := ((b0.toNat &&& 0x1F) <<< 6) ||| (byteAt inp (i+1)).toNat &&& 0x3F
+    (Char.ofNat c, 2)
+  else if b0 < 0xF0 then
+    let c := ((b0.toNat &&& 0x0F) <<< 12) ||| (((byteAt inp (i+1)).toNat &&& 0x3F) <<< 6) |||
+      ((byteAt inp (i+2)).toNat &&& 0x3F)
+    (Char.ofNat c, 3)
+  else
+    let c := ((b0.toNat &&& 0x07) <<< 18) ||| (((byteAt inp (i+1)).toNat &&& 0x3F) <<< 12) |||
+      (((byteAt inp (i+2)).toNat &&& 0x3F) <<< 6) ||| ((byteAt inp (i+3)).toNat &&& 0x3F)
+    (Char.ofNat c, 4)
+
+@[inline] def isDigitB (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
+
+def isIdFirst (c : Char) : Bool := c.isAlpha || c == '_' || isLetterLike c
+def isIdRest (c : Char) : Bool :=
+  c.isAlphanum || c == '_' || c == '\'' || c == '!' || c == '?' || isLetterLike c || isSubScriptAlnum c
+
+/-- Skip whitespace and comments (`-- …` and non-nesting `/- … -/`). -/
+partial def skipWs (inp : ByteArray) (i : Nat) : Nat :=
+  let b := byteAt inp i
+  if b == 32 || b == 10 || b == 9 || b == 13 then skipWs inp (i+1)
+  else if b == 45 && byteAt inp (i+1) == 45 then -- `--`
+    skipWs inp (toEol (i+2))
+  else if b == 47 && byteAt inp (i+1) == 45 then -- `/-`
+    skipWs inp (toEnd (i+2))
+  else i
+where
+  toEol (i : Nat) : Nat :=
+    if i ≥ inp.size then i else if byteAt inp i == 10 then i+1 else toEol (i+1)
+  toEnd (i : Nat) : Nat :=
+    if i ≥ inp.size then i
+    else if byteAt inp i == 45 && byteAt inp (i+1) == 47 then i+2 else toEnd (i+1)
+
+/-- Advance by `n` bytes, then skip whitespace. -/
+@[inline] def advance (n : Nat) : M Unit := do
+  let inp := (← read).input
+  setPos (skipWs inp ((← getPos) + n))
+
+@[inline] def peek : M UInt8 := do return byteAt (← read).input (← getPos)
+
+/-- Is the next token exactly the ASCII token `tok`? -/
+def nextIsTok (tok : String) : M Bool := do
+  let inp := (← read).input
+  let p ← getPos
+  let mut i := 0
+  for b in tok.toUTF8 do
+    if byteAt inp (p+i) != b then return false
+    i := i + 1
+  return true
+
+def expectTok (tok : String) : M Unit := do
+  if ← nextIsTok tok then advance tok.utf8ByteSize
+  else err m!"expected `{tok}`"
+
+/-- Scan one name component starting at `i`; returns its end, or `i` if there is none. -/
+partial def scanComponent (inp : ByteArray) (i : Nat) (allowNum : Bool) : Nat :=
+  let b := byteAt inp i
+  if b == 0xC2 && byteAt inp (i+1) == 0xAB then -- `«`
+    let rec go (j : Nat) : Nat :=
+      if j ≥ inp.size then j
+      else if byteAt inp j == 0xC2 && byteAt inp (j+1) == 0xBB then j+2 else go (j+1)
+    go (i+2)
+  else if isDigitB b then
+    if allowNum then
+      let rec digits (j : Nat) : Nat := if isDigitB (byteAt inp j) then digits (j+1) else j
+      digits i
+    else i
+  else
+    let (c, n) := decodeAt inp i
+    if b == 0 || !isIdFirst c then i
+    else
+      let rec rest (j : Nat) : Nat :=
+        let b := byteAt inp j
+        if b == 0 then j
+        else
+          let (c, n) := decodeAt inp j
+          if isIdRest c then rest (j+n) else j
+      rest (i+n)
+
+/-- Scan a (possibly dotted) name starting at `i`; returns its end (`i` if there is none). -/
+partial def scanName (inp : ByteArray) (i : Nat) : Nat :=
+  let e := scanComponent inp i false
+  if e == i then i else loop e
+where
+  loop (e : Nat) : Nat :=
+    if byteAt inp e == 46 then -- `.`
+      let e' := scanComponent inp (e+1) true
+      if e' == e+1 then e else loop e'
+    else e
+
+def substr (inp : ByteArray) (s e : Nat) : String :=
+  String.fromUTF8! (inp.extract s e)
+
+/-- Build the `Name` for the (already scanned) range `[s, e)`. -/
+partial def mkNameOf (inp : ByteArray) (s e : Nat) : Name :=
+  go .anonymous s
+where
+  go (acc : Name) (i : Nat) : Name :=
+    let ce := scanComponent inp i true
+    let acc :=
+      if byteAt inp i == 0xC2 then .str acc (substr inp (i+2) (ce-2))
+      else if isDigitB (byteAt inp i) then .num acc (substr inp i ce).toNat!
+      else .str acc (substr inp i ce)
+    if ce < e then go acc (ce+1) else acc
+
+def keywords : List String :=
+  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "iflet",
+   "as", "with", "return", "then", "else"]
+
+/-- Is the next token the keyword `kw` (and not a longer identifier)? -/
+def nextIsKw (kw : String) : M Bool := do
+  if !(← nextIsTok kw) then return false
+  let inp := (← read).input
+  let p := (← getPos) + kw.utf8ByteSize
+  let b := byteAt inp p
+  if b == 46 then return false
+  let (c, _) := decodeAt inp p
+  return b == 0 || !isIdRest c
+
+/-- Read a binder name: an identifier or `_` (anonymous). -/
+def readBinderName : M Name := do
+  let inp := (← read).input
+  let p ← getPos
+  if byteAt inp p == 95 && !(isIdRest (decodeAt inp (p+1)).1) then
+    advance 1; return .anonymous
+  let e := scanName inp p
+  if e == p then err "expected identifier"
+  setPos (skipWs inp e)
+  return mkNameOf inp p e
+
+def readNat : M Nat := do
+  let inp := (← read).input
+  let p ← getPos
+  let mut e := p
+  let mut n := 0
+  while isDigitB (byteAt inp e) do
+    n := n * 10 + (byteAt inp e - 48).toNat
+    e := e + 1
+  if e == p then err "expected numeral"
+  setPos (skipWs inp e)
+  return n
+
+/-! ## Binder stack and materialization -/
+
+def depth : M Nat := return (← get).stack.size
+
+def pushBinder (b : Binder) : M Unit := do
+  modify fun s =>
+    let i := s.stack.size
+    let shadowed? := if b.name.isAnonymous then none else s.names[b.name]?
+    let names := if b.name.isAnonymous then s.names else s.names.insert b.name i
+    { s with stack := s.stack.push { b with shadowed? }, names }
+
+def popBinder : M Binder := do
+  let s ← get
+  let b := s.stack.back!
+  let names :=
+    if b.name.isAnonymous then s.names
+    else match b.shadowed? with
+      | some j => s.names.insert b.name j
+      | none => s.names.erase b.name
+  let stack := s.stack.pop
+  if s.fvars.size > stack.size then
+    set { s with stack, names, fvars := s.fvars.pop, lctxs := s.lctxs.pop, linsts := s.linsts.pop }
+  else
+    set { s with stack, names }
+  return b
+
+/-- Ensure that free variables exist for `stack[0:d]`. -/
+def materialize (d : Nat) : M Unit := do
+  let s ← get
+  if s.fvars.size ≥ d then return
+  let mut fvars := s.fvars
+  let mut lctxs := s.lctxs
+  let mut linsts := s.linsts
+  for i in [s.fvars.size:d] do
+    let b := s.stack[i]!
+    let ty := b.type.instantiateRev fvars
+    let fid ← mkFreshFVarId
+    let lctx := lctxs.back!
+    let name := if b.name.isAnonymous then (Name.mkSimple "x✝") else b.name
+    let lctx := match b.value? with
+      | some v => lctx.mkLetDecl fid name ty (v.instantiateRev fvars) b.nondep
+      | none => lctx.mkLocalDecl fid name ty b.bi
+    let mut li := linsts.back!
+    if b.bi.isInstImplicit then
+      if let some className ← withLCtx lctx li (isClass? ty) then
+        li := li.push { className, fvar := .fvar fid }
+    fvars := fvars.push (.fvar fid)
+    lctxs := lctxs.push lctx
+    linsts := linsts.push li
+  set { s with fvars, lctxs, linsts }
+
+/-- Run `k` in the local context of `stack[0:d]`, passing the free variables. -/
+def withAt (d : Nat) (k : Array Expr → MetaM α) : M α := do
+  materialize d
+  let s ← get
+  let xs := s.fvars.extract 0 d
+  withLCtx s.lctxs[d]! s.linsts[d]! (k xs)
+
+/-- Infer the type of `e` (relative to depth `d`), result relative to depth `d`. -/
+def inferAt (d : Nat) (e : Expr) : M Expr :=
+  withAt d fun xs => return (← inferType (e.instantiateRev xs)).abstract xs
+
+def whnfAt (d : Nat) (e : Expr) : M Expr :=
+  withAt d fun xs => return (← whnf (e.instantiateRev xs)).abstract xs
+
+def getLevelAt (d : Nat) (e : Expr) : M Level :=
+  withAt d fun xs => do instantiateLevelMVars (← getLevel (e.instantiateRev xs))
+
+/-- Make a hole `?name : ty` (relative to the current stack). -/
+def mkHole (name : Name) (ty : Expr) : M Expr := do
+  unless (← read).allowHoles do err "holes are not allowed here"
+  let d ← depth
+  let (mvar, e) ← withAt d fun xs => do
+    let mvar ← mkFreshExprMVar (ty.instantiateRev xs) .syntheticOpaque name
+    if xs.isEmpty then return (mvar, mvar)
+    return (mvar, (← elimMVarDeps xs mvar).abstract xs)
+  modify fun s => { s with holes := s.holes.push mvar.mvarId! }
+  return e
+
+/-! ## Levels -/
+
+partial def parseLevel : M Level := do
+  let b ← peek
+  let l ←
+    if isDigitB b then pure (Level.ofNat (← readNat))
+    else if b == 40 then -- `(`
+      advance 1
+      let l ←
+        if ← nextIsKw "max" then advance 3; pure (mkLevelMax' (← parseLevel) (← parseLevel))
+        else if ← nextIsKw "imax" then advance 4; pure (mkLevelIMax' (← parseLevel) (← parseLevel))
+        else if ← nextIsKw "succ" then advance 4; pure (mkLevelSucc (← parseLevel))
+        else err "expected `max`, `imax` or `succ`"
+      expectTok ")"
+      pure l
+    else
+      let inp := (← read).input
+      let p ← getPos
+      let e := scanName inp p
+      if e == p then err "expected universe level"
+      setPos (skipWs inp e)
+      pure (mkLevelParam (mkNameOf inp p e))
+  let mut l := l
+  while (← peek) == 43 do -- `+`
+    advance 1
+    let n ← readNat
+    for _ in [0:n] do l := mkLevelSucc l
+  return l
+
+/-- After a name, parse an optional `.{l, …}` universe list. -/
+def parseLevelsOpt (afterName : Nat) : M (List Level) := do
+  let inp := (← read).input
+  if byteAt inp afterName == 46 && byteAt inp (afterName+1) == 123 then
+    setPos (skipWs inp (afterName+2))
+    let mut ls := #[]
+    if (← peek) != 125 then
+      ls := ls.push (← parseLevel)
+      while (← peek) == 44 do
+        advance 1
+        ls := ls.push (← parseLevel)
+    expectTok "}"
+    return ls.toList
+  else
+    setPos (skipWs inp afterName)
+    return []
+
+/-! ## Terms -/
+
+/-- An optional, lazily computed expected type, relative to the depth where it is consumed. -/
+abbrev Exp := Option (M Expr)
+
+def mkLambdas (bs : Array Binder) (body : Expr) : Expr :=
+  bs.foldr (init := body) fun b e => .lam b.name b.type e b.bi
+
+def mkForalls (bs : Array Binder) (body : Expr) : Expr :=
+  bs.foldr (init := body) fun b e => .forallE b.name b.type e b.bi
+
+def popBinders (n : Nat) : M (Array Binder) := do
+  let mut bs := #[]
+  for _ in [0:n] do bs := bs.push (← popBinder)
+  return bs.reverse
+
+/-- Look up the constructor named by `n` (short or fully qualified) of inductive `ind`. -/
+def resolveCtor (ind : InductiveVal) (n : Name) : M ConstructorVal := do
+  let full := if ind.ctors.contains n then n else ind.name ++ n
+  unless ind.ctors.contains full do err m!"`{n}` is not a constructor of `{ind.name}`"
+  getConstInfoCtor full
+
+/-- Instantiate the leading `∀`s of `e` with `args` (no whnf). -/
+def instForall (e : Expr) (args : Array Expr) : Expr := Id.run do
+  let mut e := e
+  for a in args do e := e.bindingBody!.instantiate1 a
+  return e
+
+/-- Information about the major premise of a `cases`/`iflet`. -/
+structure MajorInfo where
+  ind : InductiveVal
+  us : List Level
+  params : Array Expr
+  idxs : Array Expr
+  /-- types of the index binders and the major binder, as a telescope relative to depth `d` -/
+  motiveBinders : Array Binder
+
+def majorInfo (d : Nat) (major : Expr) (names : Array Name) : M MajorInfo := do
+  let ty ← whnfAt d (← inferAt d major)
+  let .const indName us := ty.getAppFn | err m!"cases: major premise type is not an inductive type"
+  let ind ← getConstInfoInduct indName
+  let args := ty.getAppArgs
+  let params := args.extract 0 ind.numParams
+  let idxs := args.extract ind.numParams args.size
+  let mut t := instForall (ind.type.instantiateLevelParams ind.levelParams us) params
+  let ni := ind.numIndices
+  let names := if names.size == ni + 1 then names
+    else if names.size == 1 then (Array.replicate ni Name.anonymous).push names[0]!
+    else if names.isEmpty then Array.replicate (ni+1) Name.anonymous
+    else #[] -- error below
+  if names.isEmpty then err m!"cases: `as` expects 1 or {ni+1} names"
+  let mut bs := #[]
+  for i in [0:ni] do
+    let .forallE _ dom body _ := t | err "cases: unexpected inductive type"
+    bs := bs.push { name := names[i]!, type := dom }
+    t := body
+  let majorTy := mkAppN (.const indName us)
+    ((params.map (·.liftLooseBVars 0 ni)) ++ (Array.range ni).reverse.map mkBVar)
+  bs := bs.push { name := names[ni]!, type := majorTy }
+  return { ind, us, params, idxs, motiveBinders := bs }
+
+def ctorIdxApp (mi : MajorInfo) (params idxs : Array Expr) (major : Expr) : M Expr := do
+  let n := mkCtorIdxName mi.ind.name
+  unless (← getEnv).contains n do err m!"`{n}` does not exist"
+  return mkAppN (.const n mi.us) (params ++ idxs ++ #[major])
+
+def natTy : Expr := .const ``Nat []
+
+mutual
+
+partial def parseTerm (exp : Exp) : M Expr := do
+  let inp := (← read).input
+  let p ← getPos
+  let b := byteAt inp p
+  if b == 40 then parseApp
+  else if b == 64 then parseConst
+  else if b == 36 then parseMeta exp
+  else if b == 63 then parseHole exp
+  else if b == 35 then advance 1; return mkBVar (← readNat)
+  else if isDigitB b then return mkRawNatLit (← readNat)
+  else if b == 34 then parseStrLit
+  else
+    let (c, n) := decodeAt inp p
+    if c == '∀' then advance n; parseForall
+    else if c == 'λ' then advance n; parseFun exp
+    else if b != 0 && isIdFirst c then
+      let e := scanName inp p
+      match substr inp p e with
+      | "fun" => advance 3; parseFun exp
+      | "forall" => advance 6; parseForall
+      | "let" => advance 3; parseLet false exp
+      | "have" => advance 4; parseLet true exp
+      | "proj" => advance 4; parseProj
+      | "Prop" => advance 4; return mkSort .zero
+      | "Sort" => let ls ← parseLevelsOpt e; return mkSort (ls.headD .zero)
+      | "Type" => let ls ← parseLevelsOpt e; return mkSort (mkLevelSucc (ls.headD .zero))
+      | "cases" => advance 5; parseCases exp
+      | "iflet" => advance 5; parseIfLet exp
+      | _ =>
+        let n := mkNameOf inp p e
+        setPos (skipWs inp e)
+        let s ← get
+        if let some i := s.names[n]? then return mkBVar (s.stack.size - 1 - i)
+        if let some decl := s.lctxs[0]!.findFromUserName? n then return decl.toExpr
+        errAt p m!"unknown local `{n}` (use `@{n}` for constants)"
+    else if b == 0 then err "unexpected end of input"
+    else err m!"unexpected character `{c}`"
+
+partial def parseApp : M Expr := do
+  advance 1
+  let d ← depth
+  let headIsMeta := (← peek) == 36
+  let f ← parseTerm none
+  let mut args := #[]
+  while (← peek) != 41 do
+    if (← peek) == 0 then err "expected `)`"
+    let argsSoFar := args
+    let exp : M Expr := do
+      let fty ← whnfAt d (← inferAt d (mkAppN f argsSoFar))
+      let .forallE _ dom _ _ := fty | err "function expected"
+      return dom
+    args := args.push (← parseTerm (some exp))
+  advance 1
+  let e := mkAppN f args
+  return if headIsMeta then e.headBeta else e
+
+partial def parseConst : M Expr := do
+  let inp := (← read).input
+  let p := (← getPos) + 1
+  let e := scanName inp p
+  if e == p then err "expected constant name after `@`"
+  let n := mkNameOf inp p e
+  let ls ← parseLevelsOpt e
+  let some ci := (← getEnv).find? n | errAt p m!"unknown constant `{n}`"
+  unless ci.levelParams.length == ls.length do
+    errAt p m!"constant `{n}` expects {ci.levelParams.length} universe levels, got {ls.length}"
+  return .const n ls
+
+partial def parseMeta (exp : Exp) : M Expr := do
+  let inp := (← read).input
+  let p := (← getPos) + 1
+  let e := scanName inp p
+  if e == p then err "expected name after `$`"
+  let n := mkNameOf inp p e
+  setPos (skipWs inp e)
+  if (← nextIsTok ":=") then
+    advance 2
+    let v ← parseTerm none
+    expectTok ";"
+    let d ← depth
+    let old := (← get).metas[n]?
+    modify fun s => { s with metas := s.metas.insert n (v, d) }
+    let body ← parseTerm exp
+    modify fun s => { s with metas := match old with
+      | some o => s.metas.insert n o
+      | none => s.metas.erase n }
+    return body
+  if let some (v, dv) := (← get).metas[n]? then
+    return v.liftLooseBVars 0 ((← depth) - dv)
+  if let some v := (← read).globalMetas.find? n then return v
+  errAt p m!"unknown meta-let `${n}`"
+
+partial def parseHole (exp : Exp) : M Expr := do
+  let p ← getPos
+  advance 1
+  let name ← readBinderName
+  let ty ←
+    if (← nextIsTok ":") && !(← nextIsTok ":=") then
+      advance 1; parseTerm none
+    else match exp with
+      | some e => e
+      | none => errAt p "cannot infer the type of this hole, use `?h : T`"
+  mkHole name ty
+
+partial def parseStrLit : M Expr := do
+  let inp := (← read).input
+  let mut i := (← getPos) + 1
+  let mut s := ""
+  repeat
+    let b := byteAt inp i
+    if b == 0 then err "unterminated string literal"
+    if b == 34 then break
+    if b == 92 then
+      let c := byteAt inp (i+1)
+      if c == 110 then s := s.push '\n'; i := i + 2
+      else if c == 116 then s := s.push '\t'; i := i + 2
+      else if c == 120 then -- \xHH
+        let h := substr inp (i+2) (i+4)
+        s := s.push (Char.ofNat (hexVal h)); i := i + 4
+      else if c == 117 then -- \u{…}
+        let mut j := i + 3
+        while byteAt inp j != 125 && byteAt inp j != 0 do j := j + 1
+        s := s.push (Char.ofNat (hexVal (substr inp (i+3) j))); i := j + 1
+      else s := s.push (Char.ofNat c.toNat); i := i + 2
+    else
+      let (c, n) := decodeAt inp i
+      s := s.push c; i := i + n
+  setPos (skipWs inp (i+1))
+  return mkStrLit s
+where
+  hexVal (s : String) : Nat := s.foldl (fun n c =>
+    n * 16 + (if c.isDigit then c.toNat - 48 else if c ≥ 'a' then c.toNat - 87 else c.toNat - 55)) 0
+
+/-- Parse binder groups up to (and including) the token `term`, pushing them on the stack. -/
+partial def parseBinders (term : String) : M Nat := do
+  let mut n := 0
+  repeat
+    if (← nextIsTok term) then advance term.utf8ByteSize; break
+    let inp := (← read).input
+    let p ← getPos
+    let b := byteAt inp p
+    let (c, cl) := decodeAt inp p
+    let (bi, close) ←
+      if b == 40 then pure (BinderInfo.default, ")")
+      else if b == 123 then pure (BinderInfo.implicit, "}")
+      else if b == 91 then pure (BinderInfo.instImplicit, "]")
+      else if c == '⦃' then pure (BinderInfo.strictImplicit, "⦄")
+      else
+        -- single binder `x : T`
+        let name ← readBinderName
+        expectTok ":"
+        let ty ← parseTerm none
+        pushBinder { name, type := ty }
+        n := n + 1
+        continue
+    if n > 0 && close == "" then err "unreachable"
+    advance (if b == 40 || b == 123 || b == 91 then 1 else cl)
+    let mut names := #[]
+    while !(← nextIsTok ":") do names := names.push (← readBinderName)
+    if names.isEmpty then err "expected binder name"
+    advance 1
+    let ty ← parseTerm none
+    expectTok close
+    for i in [0:names.size] do
+      pushBinder { name := names[i]!, type := ty.liftLooseBVars 0 i, bi }
+    n := n + names.size
+  return n
+
+partial def parseFun (exp : Exp) : M Expr := do
+  let d ← depth
+  let n ← parseBinders "=>"
+  let bodyExp := exp.map fun ex => do
+    let mut t ← ex
+    for i in [0:n] do
+      unless t.isForall do t ← whnfAt (d+i) t
+      let .forallE _ _ b _ := t | err "fun: expected type is not a function type"
+      t := b
+    return t
+  let body ← parseTerm bodyExp
+  return mkLambdas (← popBinders n) body
+
+partial def parseForall : M Expr := do
+  let n ← parseBinders ","
+  let body ← parseTerm none
+  return mkForalls (← popBinders n) body
+
+partial def parseLet (nondep : Bool) (exp : Exp) : M Expr := do
+  let name ← readBinderName
+  let d ← depth
+  let (ty, val) ←
+    if (← nextIsTok ":=") then
+      advance 2
+      let v ← parseTerm none
+      pure (← inferAt d v, v)
+    else
+      expectTok ":"
+      let ty ← parseTerm none
+      expectTok ":="
+      let v ← parseTerm (some (pure ty))
+      pure (ty, v)
+  expectTok ";"
+  pushBinder { name, type := ty, value? := val, nondep }
+  let body ← parseTerm (exp.map fun ex => return (← ex).liftLooseBVars 0 1)
+  discard popBinder
+  return .letE name ty val body nondep
+
+partial def parseProj : M Expr := do
+  unless (← peek) == 64 do err "expected `@StructName`"
+  let inp := (← read).input
+  let p := (← getPos) + 1
+  let e := scanName inp p
+  let n := mkNameOf inp p e
+  setPos (skipWs inp e)
+  let i ← readNat
+  let t ← parseTerm none
+  return .proj n i t
+
+/-- Parse the `[as y…] [with h] [return T]` clauses of `cases`/`iflet`. Returns the major
+premise info, the `with` name and the motive body (relative to depth `d` + motive binders). -/
+partial def parseClauses (d : Nat) (major : Expr) (exp : Exp) (ctorHint : String) :
+    M (MajorInfo × Option Name × Expr) := do
+  let mut names := #[]
+  if (← nextIsKw "as") then
+    advance 2
+    while !(← nextIsKw "with") && !(← nextIsKw "return") && !(← nextIsKw "then") &&
+        (← peek) != 123 do
+      names := names.push (← readBinderName)
+  let mi ← majorInfo d major names
+  let mut h? := none
+  if (← nextIsKw "with") then
+    advance 4
+    h? := some (← readBinderName)
+  let nb := mi.motiveBinders.size
+  let T ←
+    if (← nextIsKw "return") then
+      advance 6
+      for b in mi.motiveBinders do pushBinder b
+      let T ← parseTerm none
+      discard <| popBinders nb
+      pure T
+    else match exp with
+      | some ex => pure ((← ex).liftLooseBVars 0 nb)
+      | none => err m!"{ctorHint}: cannot infer the motive, use `return T`"
+  return (mi, h?, T)
+
+partial def parseCases (exp : Exp) : M Expr := do
+  let d ← depth
+  let major ← parseTerm none
+  let (mi, h?, T) ← parseClauses d major exp "cases"
+  buildCases d major mi h? T
+
+partial def buildCases (d : Nat) (major : Expr) (mi : MajorInfo) (h? : Option Name)
+    (T : Expr) : M Expr := do
+  let nb := mi.motiveBinders.size
+  let ni := nb - 1
+  for b in mi.motiveBinders do pushBinder b
+  let u ← getLevelAt (d+nb) T
+  let motiveBody ← match h? with
+    | none => pure T
+    | some h =>
+      let lhs ← ctorIdxApp mi mi.params mi.idxs major
+      let rhs ← ctorIdxApp mi (mi.params.map (·.liftLooseBVars 0 nb))
+        ((Array.range ni).reverse.map (mkBVar ∘ (· + 1))) (mkBVar 0)
+      let hyp := mkApp3 (.const ``Eq [1]) natTy (lhs.liftLooseBVars 0 nb) rhs
+      pure (Expr.forallE h hyp (T.liftLooseBVars 0 1) .default)
+  let motive := mkLambdas (← popBinders nb) motiveBody
+  let casesOnName := mkCasesOnName mi.ind.name
+  let casesInfo ← getConstInfo casesOnName
+  let lvls := if casesInfo.levelParams.length == mi.us.length + 1 then u :: mi.us else mi.us
+  let headArgs := mi.params ++ #[motive] ++ mi.idxs ++ #[major]
+  let head := mkAppN (.const casesOnName lvls) headArgs
+  let mut cty := instForall (casesInfo.type.instantiateLevelParams casesInfo.levelParams lvls) headArgs
+  let nc := mi.ind.ctors.length
+  let mut minorTys := #[]
+  for j in [0:nc] do
+    let .forallE _ dom body _ := cty | err "cases: unexpected casesOn type"
+    minorTys := minorTys.push (dom.lowerLooseBVars j j)
+    cty := body
+  -- alternatives
+  expectTok "{"
+  let mut minors : Array (Option Expr) := Array.replicate nc none
+  if (← peek) == 124 then advance 1
+  repeat
+    if (← peek) == 125 then advance 1; break
+    let p ← getPos
+    let ctorName ← if (← peek) == 64 then advance 1; readBinderName else readBinderName
+    let ctor ← resolveCtor mi.ind ctorName
+    let mut fieldNames := #[]
+    while !(← nextIsTok "=>") do fieldNames := fieldNames.push (← readBinderName)
+    advance 2
+    unless fieldNames.size == ctor.numFields do
+      errAt p m!"constructor `{ctor.name}` has {ctor.numFields} fields, got {fieldNames.size} names"
+    let mut t := minorTys[ctor.cidx]!
+    for fn in fieldNames do
+      let .forallE _ dom body _ := t | errAt p "cases: unexpected minor premise type"
+      pushBinder { name := fn, type := dom }
+      t := body
+    t := t.headBeta
+    let mut nh := 0
+    if let some h := h? then
+      let .forallE _ _ body _ := t | errAt p "cases: unexpected minor premise type"
+      let nf := fieldNames.size
+      let lhs ← ctorIdxApp mi mi.params mi.idxs major
+      let hyp := mkApp3 (.const ``Eq [1]) natTy (lhs.liftLooseBVars 0 nf) (mkNatLit ctor.cidx)
+      pushBinder { name := h, type := hyp }
+      t := body
+      nh := 1
+    let body ← parseTerm (some (pure t))
+    let alt := mkLambdas (← popBinders (fieldNames.size + nh)) body
+    if minors[ctor.cidx]!.isSome then errAt p m!"duplicate alternative for `{ctor.name}`"
+    minors := minors.set! ctor.cidx (some alt)
+    if (← peek) == 124 then advance 1
+  let mut ms := #[]
+  for j in [0:nc] do
+    let some m := minors[j]! | err m!"cases: missing alternative for `{mi.ind.ctors[j]!}`"
+    ms := ms.push m
+  let e := mkAppN head ms
+  match h? with
+  | none => return e
+  | some _ =>
+    let lhs ← ctorIdxApp mi mi.params mi.idxs major
+    return mkApp e (mkApp2 (.const ``Eq.refl [1]) natTy lhs)
+
+partial def parseIfLet (exp : Exp) : M Expr := do
+  let d ← depth
+  let ctorName ← if (← peek) == 64 then advance 1; readBinderName else readBinderName
+  let mut fieldNames := #[]
+  while !(← nextIsTok ":=") do fieldNames := fieldNames.push (← readBinderName)
+  advance 2
+  let major ← parseTerm none
+  let (mi, h?, T) ← parseClauses d major exp "iflet"
+  let h := h?.getD .anonymous
+  let ctor ← resolveCtor mi.ind ctorName
+  unless fieldNames.size == ctor.numFields do
+    err m!"constructor `{ctor.name}` has {ctor.numFields} fields, got {fieldNames.size} names"
+  let nb := mi.motiveBinders.size
+  let ni := nb - 1
+  for b in mi.motiveBinders do pushBinder b
+  let u ← getLevelAt (d+nb) T
+  let k := ctor.cidx
+  -- motive' is ys => ((ctorIdx y ≠ k → T) → T)
+  let ci ← ctorIdxApp mi (mi.params.map (·.liftLooseBVars 0 nb))
+    ((Array.range ni).reverse.map (mkBVar ∘ (· + 1))) (mkBVar 0)
+  let ne := mkApp3 (.const ``Ne [1]) natTy ci (mkNatLit k)
+  let kTy := Expr.forallE `h ne (T.liftLooseBVars 0 1) .default
+  let motiveBody := Expr.forallE `k kTy (T.liftLooseBVars 0 1) .default
+  let motive := mkLambdas (← popBinders nb) motiveBody
+  let casesOnName := mkCasesOnName mi.ind.name
+  let casesInfo ← getConstInfo casesOnName
+  let lvls := if casesInfo.levelParams.length == mi.us.length + 1 then u :: mi.us else mi.us
+  let headArgs := mi.params ++ #[motive] ++ mi.idxs ++ #[major]
+  let head := mkAppN (.const casesOnName lvls) headArgs
+  let mut cty := instForall (casesInfo.type.instantiateLevelParams casesInfo.levelParams lvls) headArgs
+  let nc := mi.ind.ctors.length
+  let mut minorTys := #[]
+  for j in [0:nc] do
+    let .forallE _ dom body _ := cty | err "iflet: unexpected casesOn type"
+    minorTys := minorTys.push (dom.lowerLooseBVars j j)
+    cty := body
+  -- then-branch
+  expectTok "then"
+  let mut t := minorTys[k]!
+  for fn in fieldNames do
+    let .forallE _ dom body _ := t | err "iflet: unexpected minor premise type"
+    pushBinder { name := fn, type := dom }
+    t := body
+  let .forallE _ kDom tBody _ := t.headBeta | err "iflet: unexpected minor premise type"
+  pushBinder { name := (Name.mkSimple "k✝"), type := kDom }
+  let a ← parseTerm (some (pure tBody))
+  let thenAlt := mkLambdas (← popBinders (fieldNames.size + 1)) a
+  -- else-branch
+  expectTok "else"
+  let lhs ← ctorIdxApp mi mi.params mi.idxs major
+  let hTy := mkApp3 (.const ``Ne [1]) natTy lhs (mkNatLit k)
+  let Tx := T.instantiateRev (mi.idxs.push major)
+  pushBinder { name := h, type := hTy }
+  let b ← parseTerm (some (pure (Tx.liftLooseBVars 0 1)))
+  let elseFn := mkLambdas (← popBinders 1) b
+  -- other alternatives: fun fields kont => kont (proof that j ≠ k)
+  let mut ms := #[]
+  for j in [0:nc] do
+    if j == k then ms := ms.push thenAlt; continue
+    let mut mt := minorTys[j]!
+    let mut bs := #[]
+    for _ in [0:(← getConstInfoCtor mi.ind.ctors[j]!).numFields] do
+      let .forallE n dom body bi := mt | err "iflet: unexpected minor premise type"
+      bs := bs.push { name := n, type := dom, bi : Binder }
+      mt := body
+    let .forallE n kDom _ _ := mt.headBeta | err "iflet: unexpected minor premise type"
+    bs := bs.push { name := n, type := kDom }
+    let proof := mkApp3 (.const ``Nat.ne_of_beq_eq_false []) (mkRawNatLit j) (mkRawNatLit k)
+      (mkApp2 (.const ``Eq.refl [1]) (.const ``Bool []) (.const ``Bool.false []))
+    ms := ms.push (mkLambdas bs (mkApp (mkBVar 0) proof))
+  return mkApp (mkAppN head ms) elseFn
+
+end
+
+/-! ## Entry point -/
+
+structure Result where
+  expr : Expr
+  holes : Array MVarId
+
+def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr := none)
+    (allowHoles := true) (globalMetas : NameMap Expr := {}) : MetaM Result := do
+  let inp := input.toUTF8
+  let posRef ← IO.mkRef (skipWs inp 0)
+  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas }
+  let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
+  let go : M Expr := do
+    let e ← parseTerm (expectedType?.map pure)
+    unless (← peek) == 0 && (← getPos) ≥ inp.size do err "unexpected input after term"
+    return e
+  let (e, s) ← (go.run ctx).run st
+  return { expr := e, holes := s.holes }
+
+end RawLean

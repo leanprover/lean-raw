@@ -1,0 +1,6 @@
+name = "RawLean"
+version = "0.1.0"
+defaultTargets = ["RawLean"]
+
+[[lean_lib]]
+name = "RawLean"
