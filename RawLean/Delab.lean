@@ -228,7 +228,8 @@ partial def prCore (e : Expr) : PM Unit := do
       nargs := nargs + 1
     let args := e.getBoundedAppArgs nargs
     emit "("
-    pr f
+    -- a shared `fun` in head position would be beta-reduced by the parser
+    if f.isLambda then emit "("; prCore f; emit ")" else pr f
     for a in args do
       emit " "
       prArg a
@@ -250,8 +251,15 @@ partial def prCore (e : Expr) : PM Unit := do
 
 end
 
+/-- Remove all `mdata` nodes (raw syntax has no metadata). -/
+partial def stripMData (e : Expr) : Expr :=
+  e.replace fun
+    | .mdata _ b => some (stripMData b)
+    | _ => none
+
 /-- Print `e` in raw syntax. With `share := true`, repeated closed subterms become meta-lets. -/
 def exprToRaw (e : Expr) (share := true) : MetaM String := do
+  let e := stripMData e
   let counts := if share then (countOcc e |>.run {}).2 else {}
   let mut used : Std.HashMap String Nat := {}
   for decl in (← getLCtx) do

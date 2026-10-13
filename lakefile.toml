@@ -4,3 +4,4 @@ defaultTargets = ["RawLean"]
 
 [[lean_lib]]
 name = "RawLean"
+precompileModules = true

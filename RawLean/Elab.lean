@@ -72,13 +72,34 @@ syntax (name := showRawDecl) "#show_raw_decl " ident : command
       msg := msg ++ "\nvalue:\n" ++ (← Delab.exprToRaw v)
     logInfo msg
 
+/-- Find a smallest pair of differing subterms. -/
+partial def findDiff (a b : Expr) : Option (Expr × Expr) :=
+  if a == b then none else
+  let sub := match a, b with
+    | .app f a, .app g b => (findDiff f g).orElse fun _ => findDiff a b
+    | .lam _ t a _, .lam _ s b _ | .forallE _ t a _, .forallE _ s b _ =>
+      (findDiff t s).orElse fun _ => findDiff a b
+    | .letE _ t v a _, .letE _ s w b _ =>
+      (findDiff t s).orElse fun _ => (findDiff v w).orElse fun _ => findDiff a b
+    | .proj _ _ a, .proj _ _ b => findDiff a b
+    | _, _ => none
+  sub.orElse fun _ => some (a, b)
+
+def describeNode : Expr → String
+  | .lam n _ _ bi => s!"lam {n} {repr bi}"
+  | .forallE n _ _ bi => s!"forall {n} {repr bi}"
+  | .letE n _ _ _ nd => s!"let {n} nondep={nd}"
+  | e => ((toString e).take 300).toString
+
 /-- Delaborate `e`, parse it again, and compare. Returns an error description on failure. -/
 def roundtrip (e : Expr) (share := true) : MetaM (Option String) := do
   let s ← try Delab.exprToRaw e share catch ex => return some s!"delab: {← ex.toMessageData.toString}"
   let r ← try parse s (allowHoles := false) catch ex =>
     return some s!"parse: {← ex.toMessageData.toString}\n{s.take 2000}"
-  if r.expr == e then return none
-  return some s!"mismatch:\n{s.take 2000}"
+  if r.expr == Delab.stripMData e then return none
+  let e := Delab.stripMData e
+  let some (x, y) := findDiff e r.expr | return some "mismatch (?)"
+  return some s!"mismatch: {describeNode x} vs. {describeNode y}\n{s.take 2000}"
 
 /-- `#raw_roundtrip c₁ c₂ …` checks that the types and values of the given constants survive
 delaboration to raw syntax and parsing back. -/

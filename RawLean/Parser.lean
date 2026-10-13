@@ -458,8 +458,8 @@ partial def parseApp : M Expr := do
       return dom
     args := args.push (← parseTerm (some exp))
   advance 1
-  let e := mkAppN f args
-  return if headIsMeta then e.headBeta else e
+  -- meta-lets whose value is a `fun` are beta-reduced when applied
+  return if headIsMeta && f.isLambda then f.beta args else mkAppN f args
 
 partial def parseConst : M Expr := do
   let inp := (← read).input
