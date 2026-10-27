@@ -31,16 +31,16 @@ t ::= x                              local variable (raw binder, or local from t
     | fun x : t => t                 also `λ`; binder groups `fun (x y : A) {z : B} [i : C] ⦃w : D⦄ => b`
     | ∀ x : t, t                     also `forall`; same binder groups
     | Prop | Type | Type.{l} | Sort.{l}
-    | let x : t := t; t              `Expr.letE`; `let x := v; b` infers the type
+    | let x : t := t; t              `Expr.letE`
     | have x : t := t; t             non-dependent `letE`
     | proj @S i t                    `Expr.proj`
     | let $m := t; t                 meta-let: substituted during parsing, never in the `Expr`
     | $m                             use of a meta-let; `($m a b)` is beta-reduced if `$m` is a `fun`
-    | ?h | ?h : t | ?_               named hole (type from annotation or from the expected type)
+    | ?h | ?h : t | ?_               named hole (type from annotation or from the expected type*)
     | ?(tac) | ?(tac) : t            hole solved right away by the tactic `tac`
     | ?[] | ?[] : t                  instance, found by typeclass resolution right away
-    | cases t [as y…] [with h] [return T] { c₁ x… => t | c₂ y… => t … }
-    | if_let c x… := t [as y…] [with h] [return T] then t else t
+    | cases[.{l}] t : T motive t [with h] { c₁ x… => t | c₂ y… => t … }
+    | if_let[.{l}] c x… := t : T motive t [with h] then t else t
 
 l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 ```
@@ -50,14 +50,27 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 * Meta-lets express sharing: a closed `$m` becomes one shared `Expr` pointer; an open one is
   lifted at most once per binder depth. `raw_meta $m := raw⟦…⟧`
   defines a meta-let for all later raw blocks of the file.
-* `cases` compiles to `T.casesOn`. Alternatives may come in any order; constructor names may be
-  short (`succ`) or qualified (`@Nat.succ`). `as i… y` names the motive's index and major binders
-  for a dependent `return T`. Without `return`, the motive is the expected type, generalized over
-  (syntactic) occurrences of the major premise.
-  `with h` binds `h : T.ctorIdx x = k` in the alternative for the `k`-th constructor.
-* `if_let` compiles to a single `T.casesOn` where all other constructors share one else branch
-  (continuation-passing style, the else branch occurs once). `with h` binds
-  `h : T.ctorIdx x ≠ k` in the else branch.
+* `cases` compiles to `I.casesOn`, and everything it needs is explicit:
+  * The type of the major premise, `T = (@I.{us} params… indices…)`, is given. The inductive, its
+    universe levels, parameters and indices are read off its application spine.
+  * The motive is given, e.g. `motive (fun (i…) (x : (@I ps i…)) => R)`.
+  * The motive's universe `l` is given as `cases.{l}`; omit it if `I` only eliminates into `Prop`.
+
+  Alternatives may come in any order; constructor names may be short (`succ`) or qualified
+  (`@Nat.succ`). `with h` binds `h : I.ctorIdx x = k` in the alternative for the `k`-th
+  constructor.
+* `if_let` compiles to a single `I.casesOn` where all other constructors share one else branch
+  (continuation-passing style, the else branch occurs once). It takes the same explicit type,
+  motive and universe as `cases`. `with h` binds `h : I.ctorIdx x ≠ k` in the else branch.
+* \* **No type inference.** The parser does no type inference, unification or normalization, with
+  one exception: a hole (`?h`, `?[]`, `?(tac)`) without `: t` gets the type expected at its
+  position. That type is found by inferring the type of the function the hole is applied to, or
+  from a syntactic `∀` expected type of an enclosing `fun`, `let` or `cases` alternative.
+  Everything else is left to the kernel.
+* `set_option raw.check true` kernel-checks each raw term right away. If that fails, the term is
+  parsed again recording source positions and checked bottom-up in a single pass (Meta-level,
+  shared `inferType` cache, all transparency), and the error is reported at the innermost
+  ill-typed subterm.
 * Holes become synthetic-opaque goals in the local context of the enclosing binders. Binders are
   turned into free variables once (lazily) and all holes below them share that local context. The
   term contains `?n x₁ … xₙ` with `?n` delayed-assigned to the hole, built directly from the
@@ -112,9 +125,11 @@ raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
 theorem comm : raw⟦ ∀ (x y : @Rat), (@Eq.{1} @Rat ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
 
 -- Pattern matching
-def pred' : Nat → Nat := raw⟦ fun n : @Nat => cases n { zero => 0 | succ m => m } ⟧
+def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
+  cases.{1} n : @Nat motive (fun _ : @Nat => @Nat) { zero => 0 | succ m => m } ⟧
 def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
-  if_let cons x _ := l with h then x else d ⟧              -- h : l.ctorIdx ≠ 1
+  if_let.{1} cons x _ := l : (@List.{0} @Nat) motive (fun _ : (@List.{0} @Nat) => @Nat)
+    with h then x else d ⟧                                  -- h : l.ctorIdx ≠ 1
 
 -- A VC: one raw proof skeleton, holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by

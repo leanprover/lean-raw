@@ -22,7 +22,9 @@ theorem s3 : ∀ n : Nat, n = 0 ∨ 0 < n := by
   sym =>
     raw_refine⟦
       let $z := (@OfNat.ofNat.{0} @Nat 0 (@instOfNatNat 0));
-      fun n : @Nat => cases n with h { zero => ?zero | succ m => ?succ } ⟧
+      fun n : @Nat => cases.{0} n : @Nat
+        motive (fun k : @Nat => (@Or (@Eq.{1} @Nat k $z) (@LT.lt.{0} @Nat @instLTNat $z k)))
+        with h { zero => ?zero | succ m => ?succ } ⟧
     · apply Or.inl
       finish
     · apply Or.inr

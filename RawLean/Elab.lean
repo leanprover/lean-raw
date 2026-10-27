@@ -32,6 +32,11 @@ initialize rawMetaExt : EnvExtension (NameMap Expr) ←
 
 def getGlobalMetas : CoreM (NameMap Expr) := return rawMetaExt.getState (← getEnv)
 
+register_option raw.check : Bool := {
+  defValue := false
+  descr := "kernel-check each raw term right away (on failure, locate the ill-typed subterm)"
+}
+
 /-- The tactic runner for `?(tac)` holes: parses the tactic text and runs it in the current
 term elaboration context. -/
 def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
@@ -54,7 +59,7 @@ def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true
   let body := stx[bodyIdx]
   let some pos := body.getPos? | throwError "raw block without position"
   parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas) prep
-    (some (← mkRunTac))
+    (some (← mkRunTac)) (check := raw.check.get (← getOptions))
 
 /-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
 expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are fully explicit). -/

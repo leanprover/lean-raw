@@ -7,9 +7,13 @@ Raw Lean: a hand-written parser that turns the raw textual format directly into 
 
 See `README.md` for the grammar. The parser builds terms with loose bound variables relative to
 its own binder stack (no free variables, no `abstract`/`mkLambdaFVars` on the hot path). Free
-variables for the binder stack are only created on demand ("materialized"), when type inference
-is needed (holes, `cases`, inferred `let` types) or when a hole has to be created in the right
-local context.
+variables for the binder stack are only created on demand ("materialized"), when a hole has to be
+created in the right local context.
+
+The parser does no type inference, unification or normalization, with one exception: a hole
+(`?h`, `?[]`, `?(tac)`) without a type annotation gets the type expected at its position, which is
+computed by inferring the type of the function it is applied to (see `Exp`). Type correctness is
+left to the kernel, or checked right away with `check := true` (see `parse`).
 -/
 import Lean
 
@@ -42,6 +46,8 @@ structure Ctx where
   prep : Expr → MetaM Expr := pure
   /-- Runs the tactic given as source text (and its byte offset) on a goal, for `?(tac)`. -/
   runTac? : Option (MVarId → String → Nat → MetaM Unit) := none
+  /-- Record the source position of every parsed subterm (to locate type errors, see `parse`). -/
+  record : Bool := false
 
 structure State where
   stack : Array Binder := #[]
@@ -59,6 +65,12 @@ structure State where
   lctxs : Array LocalContext
   linsts : Array LocalInstances
   holes : Array MVarId := #[]
+  /-- the metavariables that occur in the term for the holes (`?m` itself at depth 0, otherwise
+  the delayed-assigned `?n` of `?n x₁ … xₙ`), for kernel checking -/
+  holeMVars : Array Expr := #[]
+  /-- with `record`: source position of parsed subterms, by pointer (`keep` keeps them alive) -/
+  positions : Std.HashMap USize Nat := {}
+  keep : Array Expr := #[]
 
 abbrev M := ReaderT Ctx (StateRefT State MetaM)
 
@@ -294,9 +306,6 @@ def inferAt (d : Nat) (e : Expr) : M Expr :=
 def whnfAt (d : Nat) (e : Expr) : M Expr :=
   withAt d fun xs => return (← whnf (e.instantiateRev xs)).abstract xs
 
-def getLevelAt (d : Nat) (e : Expr) : M Level :=
-  withAt d fun xs => do instantiateLevelMVars (← getLevel (e.instantiateRev xs))
-
 /-- Make a hole `?name : ty` (relative to the current stack).
 
 The hole `?m` lives in the local context of the materialized binder stack `xs` (shared by all
@@ -311,7 +320,9 @@ def mkHole (name : Name) (ty : Expr) : M Expr := do
   let mvar ← withAt d fun xs => do
     mkFreshExprMVar (← prep (ty.instantiateRev xs)) .syntheticOpaque name
   modify fun s => { s with holes := s.holes.push mvar.mvarId! }
-  if d == 0 then return mvar
+  if d == 0 then
+    modify fun s => { s with holeMVars := s.holeMVars.push mvar }
+    return mvar
   let s ← get
   -- `∀ xs, ty`, with `let` binders as `∀ x, let x := v; …` (see "Gruesome details" in
   -- `Lean.MetavarContext`)
@@ -324,7 +335,83 @@ def mkHole (name : Name) (ty : Expr) : M Expr := do
   let aux ← mkFreshExprMVarAt s.lctxs[0]! s.linsts[0]! auxType .syntheticOpaque
     (numScopeArgs := d)
   assignDelayedMVar aux.mvarId! (s.fvars.extract 0 d) mvar.mvarId!
+  modify fun s => { s with holeMVars := s.holeMVars.push aux }
   return mkAppN aux ((Array.range d).reverse.map mkBVar)
+
+/-! ## Checking -/
+
+/-- Type check `e` with the kernel, in the current local context. The kernel does not support
+metavariables, so the hole metavariables `holeMVars` are replaced by free variables of the same
+type. -/
+def kernelCheck (e : Expr) (holeMVars : Array Expr) : MetaM Unit := do
+  let e ← instantiateMVars e
+  let mut lctx ← getLCtx
+  let mut subst : Std.HashMap MVarId Expr := {}
+  for m in holeMVars do
+    let fid ← mkFreshFVarId
+    let decl ← m.mvarId!.getDecl
+    lctx := lctx.mkLocalDecl fid decl.userName (← instantiateMVars decl.type)
+    subst := subst.insert m.mvarId! (.fvar fid)
+  let e := if subst.isEmpty then e else e.replace fun
+    | .mvar m => subst[m]?
+    | _ => none
+  if e.hasMVar then
+    -- e.g. universe metavariables of the surrounding elaboration problem
+    withLCtx' lctx (Meta.check e)
+    return
+  match Kernel.check (← getEnv) lctx e with
+  | .ok _ => return
+  | .error ex => throwError (ex.toMessageData (← getOptions))
+
+private unsafe def exprPtrImpl (e : Expr) : USize := ptrAddrUnsafe e
+@[implemented_by exprPtrImpl] opaque exprPtr (e : Expr) : USize
+
+/-- Locate a type error: check `e` (as built by the parser, with source positions of its
+subterms in `positions`) bottom-up, like `Meta.check`, in a single pass. Binder bodies are
+instantiated with free variables as we go (`e₁` is `e` with its loose bound variables
+instantiated). All `inferType` calls share Meta's cache, so this is about linear. Throws an error
+at the position of the innermost ill-typed subterm. -/
+partial def locateError (srcOffset : Nat) (positions : Std.HashMap USize Nat) (e : Expr)
+    (dflt : Nat) : MetaM Unit :=
+  withTransparency .all <|
+  withTheReader Core.Context (fun c => { c with options := c.options.setBool `smartUnfolding false }) <|
+  go e e dflt
+where
+  fail (p : Nat) (msg : MessageData) : MetaM Unit :=
+    throwErrorAt (Syntax.ofRange ⟨⟨srcOffset + p⟩, ⟨srcOffset + p + 1⟩⟩)
+      m!"raw: this term is not type correct:{indentD msg}"
+  isTypeAt (p : Nat) (t : Expr) : MetaM Unit := do
+    let s ← whnf (← inferType t)
+    unless s.isSort do fail p m!"type expected, got{indentExpr t}\nof type{indentExpr s}"
+  go (e e₁ : Expr) (p : Nat) : MetaM Unit := do
+    let p := positions.getD (exprPtr e) p
+    match e, e₁ with
+    | .app f a, .app f₁ a₁ =>
+      go f f₁ p; go a a₁ p
+      let fty ← whnf (← inferType f₁)
+      let .forallE _ dom _ _ := fty
+        | fail p m!"function expected{indentExpr f₁}\nof type{indentExpr fty}"
+      let aty ← inferType a₁
+      unless ← isDefEq dom aty do
+        fail p m!"application type mismatch{indentExpr e₁}\nargument{indentExpr a₁}\n\
+          has type{indentExpr aty}\nbut is expected to have type{indentExpr dom}"
+    | .lam n t b bi, .lam _ t₁ b₁ _ | .forallE n t b bi, .forallE _ t₁ b₁ _ =>
+      go t t₁ p
+      isTypeAt p t₁
+      withLocalDecl n bi t₁ fun x => go b (b₁.instantiate1 x) p
+    | .letE n t v b nd, .letE _ t₁ v₁ b₁ _ =>
+      go t t₁ p; go v v₁ p
+      isTypeAt p t₁
+      let vty ← inferType v₁
+      unless ← isDefEq t₁ vty do
+        fail p m!"let value{indentExpr v₁}\nhas type{indentExpr vty}\n\
+          but is expected to have type{indentExpr t₁}"
+      withLetDecl n t₁ v₁ (nondep := nd) fun x => go b (b₁.instantiate1 x) p
+    | .proj _ _ s, .proj _ _ s₁ =>
+      go s s₁ p
+      try discard <| inferType e₁ catch ex => fail p ex.toMessageData
+    | .mdata _ b, .mdata _ b₁ => go b b₁ p
+    | _, _ => try discard <| inferType e₁ catch ex => fail p ex.toMessageData
 
 /-! ## Levels -/
 
@@ -374,7 +461,9 @@ def parseLevelsOpt (afterName : Nat) : M (List Level) := do
 
 /-! ## Terms -/
 
-/-- An optional, lazily computed expected type, relative to the depth where it is consumed. -/
+/-- An optional, lazily computed expected type, relative to the depth where it is consumed. It is
+only ever computed for holes without a type annotation (this is the only place where the parser
+does type inference). -/
 abbrev Exp := Option (M Expr)
 
 def mkLambdas (bs : Array Binder) (body : Expr) : Expr :=
@@ -409,29 +498,42 @@ structure MajorInfo where
   /-- types of the index binders and the major binder, as a telescope relative to depth `d` -/
   motiveBinders : Array Binder
 
-def majorInfo (d : Nat) (major : Expr) (names : Array Name) : M MajorInfo := do
-  let ty ← whnfAt d (← inferAt d major)
-  let .const indName us := ty.getAppFn | err m!"cases: major premise type is not an inductive type"
-  let ind ← getConstInfoInduct indName
+/-- Read the inductive, its universe levels, parameters and indices off the (explicitly given)
+type `ty` of the major premise. This is purely syntactic: `ty` must be an application of an
+inductive type constant. -/
+def majorInfo (ty : Expr) : M MajorInfo := do
+  let .const indName us := ty.getAppFn
+    | err m!"cases: the type of the major premise must be an inductive type applied to its \
+        parameters and indices, got{indentExpr ty}"
+  let some (.inductInfo ind) := (← getEnv).find? indName
+    | err m!"cases: `{indName}` is not an inductive type"
   let args := ty.getAppArgs
+  unless args.size == ind.numParams + ind.numIndices do
+    err m!"cases: `{indName}` expects {ind.numParams} parameters and {ind.numIndices} indices, \
+      got {args.size} arguments"
   let params := args.extract 0 ind.numParams
   let idxs := args.extract ind.numParams args.size
   let mut t := instForall (ind.type.instantiateLevelParams ind.levelParams us) params
   let ni := ind.numIndices
-  let names := if names.size == ni + 1 then names
-    else if names.size == 1 then (Array.replicate ni Name.anonymous).push names[0]!
-    else if names.isEmpty then Array.replicate (ni+1) Name.anonymous
-    else #[] -- error below
-  if names.isEmpty then err m!"cases: `as` expects 1 or {ni+1} names"
   let mut bs := #[]
-  for i in [0:ni] do
-    let .forallE _ dom body _ := t | err "cases: unexpected inductive type"
-    bs := bs.push { name := names[i]!, type := dom }
+  for _ in [0:ni] do
+    let .forallE n dom body _ := t | err "cases: unexpected inductive type"
+    bs := bs.push { name := n, type := dom }
     t := body
   let majorTy := mkAppN (.const indName us)
     ((params.map (·.liftLooseBVars 0 ni)) ++ (Array.range ni).reverse.map mkBVar)
-  bs := bs.push { name := names[ni]!, type := majorTy }
+  bs := bs.push { name := `x, type := majorTy }
   return { ind, us, params, idxs, motiveBinders := bs }
+
+/-- The universe levels for `T.casesOn`: the motive's universe (given explicitly as `cases.{u}`,
+needed iff `T` has large elimination) followed by `T`'s levels. -/
+def casesOnLevels (mi : MajorInfo) (casesInfo : ConstantInfo) (ls : List Level) : M (List Level) := do
+  if casesInfo.levelParams.length == mi.us.length + 1 then
+    let [u] := ls | err m!"`{casesInfo.name}` needs the motive's universe: `cases.\{u}`"
+    return u :: mi.us
+  else
+    unless ls.isEmpty do err m!"`{mi.ind.name}` only eliminates into `Prop`, omit the universe"
+    return mi.us
 
 def ctorIdxApp (mi : MajorInfo) (params idxs : Array Expr) (major : Expr) : M Expr := do
   let n := mkCtorIdxName mi.ind.name
@@ -443,6 +545,17 @@ def natTy : Expr := .const ``Nat []
 mutual
 
 partial def parseTerm (exp : Exp) : M Expr := do
+  if !(← read).record then return ← parseTermCore exp
+  let p ← getPos
+  let e ← parseTermCore exp
+  -- the innermost (first recorded) position wins
+  modify fun s => { s with
+    positions := if s.positions.contains (exprPtr e) then s.positions
+      else s.positions.insert (exprPtr e) p
+    keep := s.keep.push e }
+  return e
+
+partial def parseTermCore (exp : Exp) : M Expr := do
   let inp := (← read).input
   let p ← getPos
   let b := byteAt inp p
@@ -468,8 +581,8 @@ partial def parseTerm (exp : Exp) : M Expr := do
       | "Prop" => advance 4; return mkSort .zero
       | "Sort" => let ls ← parseLevelsOpt e; return mkSort (ls.headD .zero)
       | "Type" => let ls ← parseLevelsOpt e; return mkSort (mkLevelSucc (ls.headD .zero))
-      | "cases" => advance 5; parseCases exp
-      | "if_let" => advance 6; parseIfLet exp
+      | "cases" => let ls ← parseLevelsOpt e; parseCases ls
+      | "if_let" => let ls ← parseLevelsOpt e; parseIfLet ls
       | _ =>
         let n := mkNameOf inp p e
         setPos (skipWs inp e)
@@ -693,18 +806,11 @@ partial def parseMetaLet (exp : Exp) : M Expr := do
 partial def parseLet (nondep : Bool) (exp : Exp) : M Expr := do
   if !nondep && (← peek) == 36 then return ← parseMetaLet exp
   let name ← readBinderName
-  let d ← depth
-  let (ty, val) ←
-    if (← nextIsTok ":=") then
-      advance 2
-      let v ← parseTerm none
-      pure (← inferAt d v, v)
-    else
-      expectTok ":"
-      let ty ← parseTerm none
-      expectTok ":="
-      let v ← parseTerm (some (pure ty))
-      pure (ty, v)
+  if (← nextIsTok ":=") then err "`let`/`have` needs a type: `let x : T := v; b`"
+  expectTok ":"
+  let ty ← parseTerm none
+  expectTok ":="
+  let val ← parseTerm (some (pure ty))
   expectTok ";"
   pushBinder { name, type := ty, value? := val, nondep }
   let body ← parseTerm (exp.map fun ex => return (← ex).liftLooseBVars 0 1)
@@ -722,50 +828,34 @@ partial def parseProj : M Expr := do
   let t ← parseTerm none
   return .proj n i t
 
-/-- Parse the `[as y…] [with h] [return T]` clauses of `cases`/`if_let`. Returns the major
-premise info, the `with` name and the motive body (relative to depth `d` + motive binders). -/
-partial def parseClauses (d : Nat) (major : Expr) (exp : Exp) (ctorHint : String) :
-    M (MajorInfo × Option Name × Expr) := do
-  let mut names := #[]
-  if (← nextIsKw "as") then
-    advance 2
-    while !(← nextIsKw "with") && !(← nextIsKw "return") && !(← nextIsKw "then") &&
-        (← peek) != 123 do
-      names := names.push (← readBinderName)
-  let mi ← majorInfo d major names
+/-- Parse `t : T motive M [with h]` of `cases`/`if_let`: the major premise, its type, the motive
+and the optional hypothesis name. Returns the major premise, its info, the name and the motive
+applied to the motive binders (relative to the current depth plus the motive binders). -/
+partial def parseClauses : M (Expr × MajorInfo × Option Name × Expr) := do
+  let major ← parseTerm none
+  expectTok ":"
+  let ty ← parseTerm none
+  let mi ← majorInfo ty
+  unless (← nextIsKw "motive") do err "expected `motive`"
+  advance 6
+  let motive ← parseTerm none
+  let nb := mi.motiveBinders.size
+  let body := (mkAppN (motive.liftLooseBVars 0 nb) ((Array.range nb).reverse.map mkBVar)).headBeta
   let mut h? := none
   if (← nextIsKw "with") then
     advance 4
     h? := some (← readBinderName)
-  let nb := mi.motiveBinders.size
-  let T ←
-    if (← nextIsKw "return") then
-      advance 6
-      for b in mi.motiveBinders do pushBinder b
-      let T ← parseTerm none
-      discard <| popBinders nb
-      pure T
-    else match exp with
-      | some ex =>
-        -- generalize the expected type over the major premise (like `match` does)
-        let m := major.liftLooseBVars 0 nb
-        pure <| ((← ex).liftLooseBVars 0 nb).replace fun e =>
-          if e == m then some (mkBVar 0) else none
-      | none => err m!"{ctorHint}: cannot infer the motive, use `return T`"
-  return (mi, h?, T)
+  return (major, mi, h?, body)
 
-partial def parseCases (exp : Exp) : M Expr := do
-  let d ← depth
-  let major ← parseTerm none
-  let (mi, h?, T) ← parseClauses d major exp "cases"
-  buildCases d major mi h? T
+partial def parseCases (ls : List Level) : M Expr := do
+  let (major, mi, h?, T) ← parseClauses
+  buildCases major mi h? T ls
 
-partial def buildCases (d : Nat) (major : Expr) (mi : MajorInfo) (h? : Option Name)
-    (T : Expr) : M Expr := do
+partial def buildCases (major : Expr) (mi : MajorInfo) (h? : Option Name) (T : Expr)
+    (ls : List Level) : M Expr := do
   let nb := mi.motiveBinders.size
   let ni := nb - 1
   for b in mi.motiveBinders do pushBinder b
-  let u ← getLevelAt (d+nb) T
   let motiveBody ← match h? with
     | none => pure T
     | some h =>
@@ -777,7 +867,7 @@ partial def buildCases (d : Nat) (major : Expr) (mi : MajorInfo) (h? : Option Na
   let motive := mkLambdas (← popBinders nb) motiveBody
   let casesOnName := mkCasesOnName mi.ind.name
   let casesInfo ← getConstInfo casesOnName
-  let lvls := if casesInfo.levelParams.length == mi.us.length + 1 then u :: mi.us else mi.us
+  let lvls ← casesOnLevels mi casesInfo ls
   let headArgs := mi.params ++ #[motive] ++ mi.idxs ++ #[major]
   let head := mkAppN (.const casesOnName lvls) headArgs
   let mut cty := instForall (casesInfo.type.instantiateLevelParams casesInfo.levelParams lvls) headArgs
@@ -832,14 +922,12 @@ partial def buildCases (d : Nat) (major : Expr) (mi : MajorInfo) (h? : Option Na
     let lhs ← ctorIdxApp mi mi.params mi.idxs major
     return mkApp e (mkApp2 (.const ``Eq.refl [1]) natTy lhs)
 
-partial def parseIfLet (exp : Exp) : M Expr := do
-  let d ← depth
+partial def parseIfLet (ls : List Level) : M Expr := do
   let ctorName ← if (← peek) == 64 then advance 1; readBinderName else readBinderName
   let mut fieldNames := #[]
   while !(← nextIsTok ":=") do fieldNames := fieldNames.push (← readBinderName)
   advance 2
-  let major ← parseTerm none
-  let (mi, h?, T) ← parseClauses d major exp "if_let"
+  let (major, mi, h?, T) ← parseClauses
   let h := h?.getD .anonymous
   let ctor ← resolveCtor mi.ind ctorName
   unless fieldNames.size == ctor.numFields do
@@ -847,7 +935,6 @@ partial def parseIfLet (exp : Exp) : M Expr := do
   let nb := mi.motiveBinders.size
   let ni := nb - 1
   for b in mi.motiveBinders do pushBinder b
-  let u ← getLevelAt (d+nb) T
   let k := ctor.cidx
   -- motive' is ys => ((ctorIdx y ≠ k → T) → T)
   let ci ← ctorIdxApp mi (mi.params.map (·.liftLooseBVars 0 nb))
@@ -858,7 +945,7 @@ partial def parseIfLet (exp : Exp) : M Expr := do
   let motive := mkLambdas (← popBinders nb) motiveBody
   let casesOnName := mkCasesOnName mi.ind.name
   let casesInfo ← getConstInfo casesOnName
-  let lvls := if casesInfo.levelParams.length == mi.us.length + 1 then u :: mi.us else mi.us
+  let lvls ← casesOnLevels mi casesInfo ls
   let headArgs := mi.params ++ #[motive] ++ mi.idxs ++ #[major]
   let head := mkAppN (.const casesOnName lvls) headArgs
   let mut cty := instForall (casesInfo.type.instantiateLevelParams casesInfo.levelParams lvls) headArgs
@@ -912,18 +999,34 @@ structure Result where
   expr : Expr
   holes : Array MVarId
 
+/-- Parse `input` into an `Expr` (no type inference, except for holes without a type).
+
+With `check := true`, the result is checked with the kernel. If that fails, the input is parsed
+again, recording source positions, and checked once more bottom-up (`locateError`), so that the
+error is reported at the innermost ill-typed subterm. -/
 def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr := none)
     (allowHoles := true) (globalMetas : NameMap Expr := {}) (prep : Expr → MetaM Expr := pure)
-    (runTac? : Option (MVarId → String → Nat → MetaM Unit) := none) : MetaM Result := do
+    (runTac? : Option (MVarId → String → Nat → MetaM Unit) := none) (check := false) :
+    MetaM Result := do
   let inp := input.toUTF8
-  let posRef ← IO.mkRef (skipWs inp 0)
-  let ctx : Ctx := { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep, runTac? }
-  let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
-  let go : M Expr := do
-    let e ← parseTerm (expectedType?.map pure)
-    unless (← peek) == 0 && (← getPos) ≥ inp.size do err "unexpected input after term"
-    return e
-  let (e, s) ← (go.run ctx).run st
+  let run (record : Bool) : MetaM (Expr × State) := do
+    let posRef ← IO.mkRef (skipWs inp 0)
+    let ctx : Ctx :=
+      { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep, runTac?, record }
+    let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
+    let go : M Expr := do
+      let e ← parseTerm (expectedType?.map pure)
+      unless (← peek) == 0 && (← getPos) ≥ inp.size do err "unexpected input after term"
+      return e
+    (go.run ctx).run st
+  let (e, s) ← run false
+  if check then
+    try kernelCheck e s.holeMVars
+    catch ex =>
+      -- parse again, recording source positions, and locate the error
+      let (e', s') ← run true
+      locateError srcOffset s'.positions e' (skipWs inp 0)
+      throwError "raw: the term is not type correct:{indentD ex.toMessageData}"
   return { expr := e, holes := s.holes }
 
 end RawLean
