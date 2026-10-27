@@ -9,23 +9,23 @@ def poly1 : Rat → Rat → Rat := raw⟦
 
 -- 2. The same, letting typeclass resolution find the instances (once per meta-let).
 def poly2 : Rat → Rat → Rat := raw⟦
-  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
-  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (?[] : (@HAdd.{0,0,0} @Rat @Rat @Rat)));
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat (?[] : (@HMul.{0,0,0} @Rat @Rat @Rat)));
   fun (x y : @Rat) => ($add ($mul x x) ($add ($mul x y) ($mul y y))) ⟧
 
 example : poly1 = poly2 := rfl
 
 -- 3. Numerals: a meta-let with a literal parameter, applied to raw literals.
 def poly3 : Rat → Rat := raw⟦
-  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
-  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (?[] : (@HAdd.{0,0,0} @Rat @Rat @Rat)));
+  let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat (?[] : (@HMul.{0,0,0} @Rat @Rat @Rat)));
   let $q := fun n : @Nat => (@OfNat.ofNat.{0} @Rat n (@Rat.instOfNat n));
   fun x : @Rat => ($add ($mul ($q 3) x) ($q 42)) ⟧
 
 example : poly3 = fun x => 3 * x + 42 := rfl
 
 -- 4. File-level meta-lets, shared by many declarations.
-raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
+raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (?[] : (@HAdd.{0,0,0} @Rat @Rat @Rat))) ⟧
 raw_meta $eqQ := raw⟦ (@Eq.{1} @Rat) ⟧
 
 theorem comm1 : raw⟦ ∀ (x y : @Rat), ($eqQ ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
@@ -45,15 +45,16 @@ def headOr' (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ (a ≤ a + b) := by
   sym =>
     raw_refine⟦
-      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
+      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (?[] : (@HAdd.{0,0,0} @Nat @Nat @Nat)));
       fun (a b : @Nat) =>
-        (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a)) (@LE.le.{0} @Nat ?[] a ($add a b))
-          ?comm ?le) ⟧
+        let $comm := (@Eq.{1} @Nat ($add a b) ($add b a));
+        let $le := (@LE.le.{0} @Nat (?[] : (@LE.{0} @Nat)) a ($add a b));
+        (@And.intro $comm $le (?comm : $comm) (?le : $le)) ⟧
     finish
     finish
 
 -- 7. Holes solved by a tactic right away: `?(tac)`.
-theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => (?(simp) : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
 
 -- 8. Getting raw syntax for an existing term.
 #show_raw fun (x : Rat) => x * x + 3 / 4
@@ -62,9 +63,9 @@ theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
 -- mention the bound `R` (and `?[]` finds instances via the local `[CommRing R]`).
 def twice : {R : Type} → [Lean.Grind.CommRing R] → R → R := raw⟦
   fun {R : Type} [inst : (@Lean.Grind.CommRing.{0} R)] =>
-    let $add := (@HAdd.hAdd.{0,0,0} R R R ?[]);
-    let $mul := (@HMul.hMul.{0,0,0} R R R ?[]);
-    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n ?[]);
+    let $add := (@HAdd.hAdd.{0,0,0} R R R (?[] : (@HAdd.{0,0,0} R R R)));
+    let $mul := (@HMul.hMul.{0,0,0} R R R (?[] : (@HMul.{0,0,0} R R R)));
+    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n (?[] : (@OfNat.{0} R n)));
     fun x : R => ($add ($mul ($num 2) x) ($num 1)) ⟧
 
 example {R : Type} [Lean.Grind.CommRing R] (x : R) : twice x = 2 * x + 1 := rfl

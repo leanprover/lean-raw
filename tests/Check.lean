@@ -5,7 +5,7 @@ set_option raw.check true
 -- well-typed terms pass
 def ok1 : Nat := raw⟦ (@Nat.add 1 2) ⟧
 theorem ok2 : ∀ n : Nat, n + 0 = n := by
-  refine raw⟦ fun n : @Nat => ?h ⟧
+  refine raw⟦ fun n : @Nat => (?h : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
   case h => rfl
 
 -- an ill-typed argument deep inside: reported at the innermost ill-typed subterm
@@ -55,3 +55,8 @@ error: raw: this term is not type correct:
 -/
 #guard_msgs in
 def bad3 := raw⟦ (@List.cons.{1} @Nat 1 (@List.nil.{0} @Nat)) ⟧
+
+-- holes need a type annotation (the parser does no type inference)
+/-- error: missing type annotation for this hole, use `?h : T` -/
+#guard_msgs in
+theorem noAnn : True := by refine raw⟦ ?h ⟧

@@ -17,10 +17,10 @@ def conj(x):  # C(x) as raw, M conjuncts
 def conjProof(x, i):
     ps = [prop(x, j) for j in range(M)]
     def go(j):
-        if j == M - 1: return f"?h{i}_{j}"
+        if j == M - 1: return f"(?h{i}_{j} : {ps[j]})"
         rest = ps[-1]
         for p in reversed(ps[j+1:-1]): rest = f"(@And {p} {rest})"
-        return f"(@And.intro {ps[j]} {rest} ?h{i}_{j} {go(j+1)})"
+        return f"(@And.intro {ps[j]} {rest} (?h{i}_{j} : {ps[j]}) {go(j+1)})"
     return go(0)
 print("import RawLean\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n")
 print("raw_meta $add := raw⟦ (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat)) ⟧")

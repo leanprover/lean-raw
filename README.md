@@ -36,9 +36,9 @@ t ::= x                              local variable (raw binder, or local from t
     | proj @S i t                    `Expr.proj`
     | let $m := t; t                 meta-let: substituted during parsing, never in the `Expr`
     | $m                             use of a meta-let; `($m a b)` is beta-reduced if `$m` is a `fun`
-    | ?h | ?h : t | ?_               named hole (type from annotation, or expected type: see below)
-    | ?(tac) | ?(tac) : t            hole solved right away by the tactic `tac`
-    | ?[] | ?[] : t                  instance, found by typeclass resolution right away
+    | ?h : t | ?_ : t                named hole of type `t`
+    | ?(tac) : t                     hole of type `t`, solved right away by the tactic `tac`
+    | ?[] : t                        instance of type `t`, found by typeclass resolution right away
     | cases[.{l}] t : T motive t [with h] { c₁ x… => t | c₂ y… => t … }
     | if_let[.{l}] c x… := t : T motive t [with h] then t else t
 
@@ -62,11 +62,10 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 * `if_let` compiles to a single `I.casesOn` where all other constructors share one else branch
   (continuation-passing style, the else branch occurs once). It takes the same explicit type,
   motive and universe as `cases`. `with h` binds `h : I.ctorIdx x ≠ k` in the else branch.
-* **No type inference.** The parser does no type inference, unification or normalization, with
-  one exception: a hole (`?h`, `?[]`, `?(tac)`) without `: t` gets the type expected at its
-  position. That type is found by inferring the type of the function the hole is applied to, or
-  from a syntactic `∀` expected type of an enclosing `fun`, `let` or `cases` alternative.
-  Everything else is left to the kernel.
+* **No type inference.** The parser does no type inference, unification or normalization.
+  Everything it needs is written explicitly: the types of holes and `let`s, the type of a `cases`
+  scrutinee, motives and universe levels. Type correctness is left to the kernel. Since terms are
+  self-delimiting, a typed hole as an argument reads `(f (?h : T) x)`.
 * `set_option raw.check true` kernel-checks each raw term right away. If that fails, the term is
   parsed again recording source positions and checked bottom-up in a single pass (Meta-level,
   shared `inferType` cache, all transparency), and the error is reported at the innermost
@@ -103,7 +102,7 @@ From `tests/Examples.lean` (all checked):
 ```lean
 -- Bind each overloaded operation once (instances explicit, or found once by `?[]`)
 def poly : Rat → Rat → Rat := raw⟦
-  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]);
+  let $add := (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (?[] : (@HAdd.{0,0,0} @Rat @Rat @Rat)));
   let $mul := (@HMul.hMul.{0,0,0} @Rat @Rat @Rat (@instHMul.{0} @Rat @Rat.instMul));
   fun (x y : @Rat) => ($add ($mul x x) ($add ($mul x y) ($mul y y))) ⟧
 
@@ -115,34 +114,37 @@ def poly : Rat → Rat → Rat := raw⟦
 -- Meta-lets under binders, e.g. operations and numerals in an abstract ring
 def twice : {R : Type} → [Lean.Grind.CommRing R] → R → R := raw⟦
   fun {R : Type} [inst : (@Lean.Grind.CommRing.{0} R)] =>
-    let $add := (@HAdd.hAdd.{0,0,0} R R R ?[]);       -- instances from the local `inst`
-    let $mul := (@HMul.hMul.{0,0,0} R R R ?[]);
-    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n ?[]);
+    let $add := (@HAdd.hAdd.{0,0,0} R R R (?[] : (@HAdd.{0,0,0} R R R)));  -- found via `inst`
+    let $mul := (@HMul.hMul.{0,0,0} R R R (?[] : (@HMul.{0,0,0} R R R)));
+    let $num := fun n : @Nat => (@OfNat.ofNat.{0} R n (?[] : (@OfNat.{0} R n)));
     fun x : R => ($add ($mul ($num 2) x) ($num 1)) ⟧
 
 -- File-level meta-lets, shared by many declarations
-raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat ?[]) ⟧
+raw_meta $addQ := raw⟦ (@HAdd.hAdd.{0,0,0} @Rat @Rat @Rat (?[] : (@HAdd.{0,0,0} @Rat @Rat @Rat))) ⟧
 theorem comm : raw⟦ ∀ (x y : @Rat), (@Eq.{1} @Rat ($addQ x y) ($addQ y x)) ⟧ := Rat.add_comm
 
--- Pattern matching
+-- Pattern matching: explicit scrutinee type, motive and motive universe
 def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
   cases.{1} n : @Nat motive (fun _ : @Nat => @Nat) { zero => 0 | succ m => m } ⟧
 def headOr (d : Nat) : List Nat → Nat := raw⟦ fun l : (@List.{0} @Nat) =>
   if_let.{1} cons x _ := l : (@List.{0} @Nat) motive (fun _ : (@List.{0} @Nat) => @Nat)
     with h then x else d ⟧                                  -- h : l.ctorIdx ≠ 1
 
--- A VC: one raw proof skeleton, holes become `sym` goals sharing the binders' context
+-- A VC: one raw proof skeleton; the typed holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
   sym =>
     raw_refine⟦
-      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
-      fun (a b : @Nat) => (@And.intro (@Eq.{1} @Nat ($add a b) ($add b a))
-        (@LE.le.{0} @Nat ?[] a ($add a b)) ?comm ?le) ⟧
+      let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (?[] : (@HAdd.{0,0,0} @Nat @Nat @Nat)));
+      fun (a b : @Nat) =>
+        let $comm := (@Eq.{1} @Nat ($add a b) ($add b a));
+        let $le := (@LE.le.{0} @Nat (?[] : (@LE.{0} @Nat)) a ($add a b));
+        (@And.intro $comm $le (?comm : $comm) (?le : $le)) ⟧
     finish
     finish
 
 -- Small side goals solved in place
-theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+theorem t : ∀ n : Nat, n + 0 = n :=
+  raw⟦ fun n : @Nat => (?(simp) : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
 
 -- Raw syntax of an existing term
 #show_raw fun (x : Rat) => x * x + 3 / 4

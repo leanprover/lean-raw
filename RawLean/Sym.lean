@@ -28,7 +28,7 @@ register_option raw.sym.preprocessPerHole : Bool := {
   let goal ← getMainGoal
   if raw.sym.preprocessPerHole.get (← getOptions) then
     let r ← goal.mvarId.withContext do
-      parseRawStx stx (← goal.mvarId.getType) (bodyIdx := 2)
+      parseRawStx stx (bodyIdx := 2)
     goal.mvarId.assign r.expr
     let goals ← liftSymM <| r.holes.mapM fun m => do
       return { goal with mvarId := (← Sym.preprocessMVar m) }
@@ -44,7 +44,7 @@ register_option raw.sym.preprocessPerHole : Bool := {
     stRef.set s
     return r
   let r ← goal.mvarId.withContext do
-    parseRawStx stx (← goal.mvarId.getType) (bodyIdx := 2) (prep := prep)
+    parseRawStx stx (bodyIdx := 2) (prep := prep)
   let st ← stRef.get
   liftSymM <| set st
   goal.mvarId.assign r.expr

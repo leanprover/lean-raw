@@ -56,12 +56,12 @@ def t11 (n : Nat) : Fin (n+1) := raw⟦
 
 -- holes
 theorem t12 (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
-  refine raw⟦ (@And.intro p q ?left ?right) ⟧
+  refine raw⟦ (@And.intro p q (?left : p) (?right : q)) ⟧
   case left => exact hp
   case right => exact hq
 
 theorem t13 : ∀ n : Nat, n + 0 = n := by
-  refine raw⟦ fun n : @Nat => ?h ⟧
+  refine raw⟦ fun n : @Nat => (?h : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
   case h => rfl
 
 -- delaboration
@@ -75,14 +75,14 @@ def t14 : ∀ {α : Type} [Inhabited α], α := raw⟦ fun {α : Type} [inst : (
 
 -- holes under `let` / `have` binders
 theorem t15 : ∀ n : Nat, n + 0 = n := by
-  refine raw⟦ fun n : @Nat => let m : @Nat := n; have k : @Nat := m; ?h ⟧
+  refine raw⟦ fun n : @Nat => let m : @Nat := n; have k : @Nat := m; (?h : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
   case h =>
     show n + 0 = n
     rfl
 
 -- `?(tac)`: holes solved right away by a tactic, here typeclass inference
 def t16 : Nat → Nat → Nat := raw⟦
-  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?(infer_instance));
+  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (?(infer_instance) : (@HAdd.{0,0,0} @Nat @Nat @Nat)));
   fun (a b : @Nat) => ($add a ($add b b)) ⟧
 example : t16 1 2 = 5 := rfl
 
@@ -93,10 +93,10 @@ def t17 : Nat := raw⟦
 example : t17 = 5 := rfl
 
 -- under binders: the tactic sees the local context
-theorem t18 : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => ?(simp) ⟧
+theorem t18 : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => (?(simp) : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
 
 -- in `raw_meta`
-raw_meta $mulNat := raw⟦ (@HMul.hMul.{0,0,0} @Nat @Nat @Nat ?(infer_instance)) ⟧
+raw_meta $mulNat := raw⟦ (@HMul.hMul.{0,0,0} @Nat @Nat @Nat (?(infer_instance) : (@HMul.{0,0,0} @Nat @Nat @Nat))) ⟧
 example : raw⟦ ($mulNat 6 7) ⟧ = 42 := rfl
 
 -- open meta-let values: all uses at the same depth share one `Expr`
@@ -109,7 +109,7 @@ open Lean Meta in
 
 -- `?[]`: shorthand for an instance found by typeclass resolution
 def t19 : Nat → Nat := raw⟦
-  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat ?[]);
+  let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (?[] : (@HAdd.{0,0,0} @Nat @Nat @Nat)));
   fun a : @Nat => ($add a a) ⟧
 example : t19 3 = 6 := rfl
 def t20 : Nat := raw⟦ let $inst := ?[] : (@Add.{0} @Nat); (@Add.add.{0} @Nat $inst 2 3) ⟧

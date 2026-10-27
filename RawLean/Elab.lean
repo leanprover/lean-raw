@@ -54,11 +54,11 @@ def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
     unless gs.isEmpty do throwErrorAt ref "`?({src})` left goals open"
 
 /-- Parse the raw block `stx` (a `rawTerm`). -/
-def parseRawStx (stx : Syntax) (expectedType? : Option Expr) (allowHoles := true)
+def parseRawStx (stx : Syntax) (allowHoles := true)
     (prep : Expr → MetaM Expr := pure) (bodyIdx := 1) : TermElabM Result := do
   let body := stx[bodyIdx]
   let some pos := body.getPos? | throwError "raw block without position"
-  parse body.getAtomVal pos.byteIdx expectedType? allowHoles (← getGlobalMetas) prep
+  parse body.getAtomVal pos.byteIdx allowHoles (← getGlobalMetas) prep
     (some (← mkRunTac)) (check := raw.check.get (← getOptions))
 
 /-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
@@ -67,9 +67,8 @@ expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are full
   return mkNode ``Lean.Parser.Term.noImplicitLambda
     #[mkAtom "no_implicit_lambda%", stx.setKind ``rawTermCore]
 
-@[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx expectedType? => do
-  let expectedType? ← expectedType?.mapM instantiateMVars
-  let r ← parseRawStx stx expectedType?
+@[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx _ => do
+  let r ← parseRawStx stx
   return r.expr
 
 /-- `raw_meta $m := raw⟦ … ⟧` defines a meta-let `$m` that is available in all later raw blocks
@@ -79,7 +78,7 @@ syntax (name := rawMeta) "raw_meta " "$" ident " := " rawTerm : command
 @[command_elab rawMeta] def elabRawMeta : Command.CommandElab := fun stx => do
   let n := stx[2].getId
   Command.liftTermElabM do
-    let r ← parseRawStx stx[4] none (allowHoles := false)
+    let r ← parseRawStx stx[4] (allowHoles := false)
     let e ← instantiateMVars r.expr
     if e.hasFVar || e.hasMVar || e.hasLooseBVars then
       throwError "raw_meta: value must be closed"

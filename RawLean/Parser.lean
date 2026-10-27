@@ -10,10 +10,9 @@ its own binder stack (no free variables, no `abstract`/`mkLambdaFVars` on the ho
 variables for the binder stack are only created on demand ("materialized"), when a hole has to be
 created in the right local context.
 
-The parser does no type inference, unification or normalization, with one exception: a hole
-(`?h`, `?[]`, `?(tac)`) without a type annotation gets the type expected at its position, which is
-computed by inferring the type of the function it is applied to (see `Exp`). Type correctness is
-left to the kernel, or checked right away with `check := true` (see `parse`).
+The parser does no type inference, unification or normalization: everything it needs is written
+explicitly (types of holes and `let`s, the type of a `cases` scrutinee, motives, universe levels).
+Type correctness is left to the kernel, or checked right away with `check := true` (see `parse`).
 -/
 import Lean
 
@@ -299,13 +298,6 @@ def withAt (d : Nat) (k : Array Expr → MetaM α) : M α := do
   let xs := s.fvars.extract 0 d
   withLCtx s.lctxs[d]! s.linsts[d]! (k xs)
 
-/-- Infer the type of `e` (relative to depth `d`), result relative to depth `d`. -/
-def inferAt (d : Nat) (e : Expr) : M Expr :=
-  withAt d fun xs => return (← inferType (e.instantiateRev xs)).abstract xs
-
-def whnfAt (d : Nat) (e : Expr) : M Expr :=
-  withAt d fun xs => return (← whnf (e.instantiateRev xs)).abstract xs
-
 /-- Make a hole `?name : ty` (relative to the current stack).
 
 The hole `?m` lives in the local context of the materialized binder stack `xs` (shared by all
@@ -461,10 +453,6 @@ def parseLevelsOpt (afterName : Nat) : M (List Level) := do
 
 /-! ## Terms -/
 
-/-- An optional, lazily computed expected type, relative to the depth where it is consumed. It is
-only ever computed for holes without a type annotation (this is the only place where the parser
-does type inference). -/
-abbrev Exp := Option (M Expr)
 
 def mkLambdas (bs : Array Binder) (body : Expr) : Expr :=
   bs.foldr (init := body) fun b e => .lam b.name b.type e b.bi
@@ -544,10 +532,10 @@ def natTy : Expr := .const ``Nat []
 
 mutual
 
-partial def parseTerm (exp : Exp) : M Expr := do
-  if !(← read).record then return ← parseTermCore exp
+partial def parseTerm : M Expr := do
+  if !(← read).record then return ← parseTermCore
   let p ← getPos
-  let e ← parseTermCore exp
+  let e ← parseTermCore
   -- the innermost (first recorded) position wins
   modify fun s => { s with
     positions := if s.positions.contains (exprPtr e) then s.positions
@@ -555,28 +543,28 @@ partial def parseTerm (exp : Exp) : M Expr := do
     keep := s.keep.push e }
   return e
 
-partial def parseTermCore (exp : Exp) : M Expr := do
+partial def parseTermCore : M Expr := do
   let inp := (← read).input
   let p ← getPos
   let b := byteAt inp p
   if b == 40 then parseApp
   else if b == 64 then parseConst
-  else if b == 36 then parseMeta exp
-  else if b == 63 then parseHole exp
+  else if b == 36 then parseMeta
+  else if b == 63 then parseHole
   else if b == 35 then advance 1; return mkBVar (← readNat)
   else if isDigitB b then return mkRawNatLit (← readNat)
   else if b == 34 then parseStrLit
   else
     let (c, n) := decodeAt inp p
     if c == '∀' then advance n; parseForall
-    else if c == 'λ' then advance n; parseFun exp
+    else if c == 'λ' then advance n; parseFun
     else if b != 0 && isIdFirst c then
       let e := scanName inp p
       match substr inp p e with
-      | "fun" => advance 3; parseFun exp
+      | "fun" => advance 3; parseFun
       | "forall" => advance 6; parseForall
-      | "let" => advance 3; parseLet false exp
-      | "have" => advance 4; parseLet true exp
+      | "let" => advance 3; parseLet false
+      | "have" => advance 4; parseLet true
       | "proj" => advance 4; parseProj
       | "Prop" => advance 4; return mkSort .zero
       | "Sort" => let ls ← parseLevelsOpt e; return mkSort (ls.headD .zero)
@@ -595,18 +583,12 @@ partial def parseTermCore (exp : Exp) : M Expr := do
 
 partial def parseApp : M Expr := do
   advance 1
-  let d ← depth
   let headIsMeta := (← peek) == 36
-  let f ← parseTerm none
+  let f ← parseTerm
   let mut args := #[]
   while (← peek) != 41 do
     if (← peek) == 0 then err "expected `)`"
-    let argsSoFar := args
-    let exp : M Expr := do
-      let fty ← whnfAt d (← inferAt d (mkAppN f argsSoFar))
-      let .forallE _ dom _ _ := fty | err "function expected"
-      return dom
-    args := args.push (← parseTerm (some exp))
+    args := args.push (← parseTerm)
   advance 1
   -- meta-lets whose value is a `fun` are beta-reduced when applied
   return if headIsMeta && f.isLambda then f.beta args else mkAppN f args
@@ -623,7 +605,7 @@ partial def parseConst : M Expr := do
     errAt p m!"constant `{n}` expects {ci.levelParams.length} universe levels, got {ls.length}"
   return .const n ls
 
-partial def parseMeta (exp : Exp) : M Expr := do
+partial def parseMeta : M Expr := do
   let inp := (← read).input
   let p := (← getPos) + 1
   let e := scanName inp p
@@ -640,23 +622,21 @@ partial def parseMeta (exp : Exp) : M Expr := do
   if let some v := (← read).globalMetas.find? n then return v
   errAt p m!"unknown meta-let `${n}`"
 
-partial def parseHole (exp : Exp) : M Expr := do
+partial def parseHole : M Expr := do
   let p ← getPos
   advance 1
-  if (← peek) == 40 then return ← parseTacHole p exp
-  if (← peek) == 91 then return ← parseInstHole p exp
+  if (← peek) == 40 then return ← parseTacHole p
+  if (← peek) == 91 then return ← parseInstHole p
   let name ← readBinderName
   let ty ←
     if (← nextIsTok ":") && !(← nextIsTok ":=") then
-      advance 1; parseTerm none
-    else match exp with
-      | some e => e
-      | none => errAt p "cannot infer the type of this hole, use `?h : T`"
+      advance 1; parseTerm
+    else errAt p "missing type annotation for this hole, use `?h : T`"
   mkHole name ty
 
-/-- `?(tac) [: T]`: a hole that is solved right away by running the tactic `tac`. The tactic
+/-- `?(tac) : T`: a hole that is solved right away by running the tactic `tac`. The tactic
 text extends to the matching `)` (parentheses in strings or comments are not special). -/
-partial def parseTacHole (p : Nat) (exp : Exp) : M Expr := do
+partial def parseTacHole (p : Nat) : M Expr := do
   let inp := (← read).input
   let start := (← getPos) + 1
   let mut i := start
@@ -671,10 +651,8 @@ partial def parseTacHole (p : Nat) (exp : Exp) : M Expr := do
   setPos (skipWs inp i)
   let ty ←
     if (← nextIsTok ":") && !(← nextIsTok ":=") then
-      advance 1; parseTerm none
-    else match exp with
-      | some e => e
-      | none => errAt p "cannot infer the type of this hole, use `?(tac) : T`"
+      advance 1; parseTerm
+    else errAt p "missing type annotation for this hole, use `?(tac) : T`"
   let some runTac := (← read).runTac? | errAt p "`?(tac)` is not supported here"
   let off := (← read).srcOffset + start
   let d ← depth
@@ -686,16 +664,14 @@ partial def parseTacHole (p : Nat) (exp : Exp) : M Expr := do
     return v.abstract xs
   return v
 
-/-- `?[] [: T]`: an instance, found by typeclass resolution right away. -/
-partial def parseInstHole (p : Nat) (exp : Exp) : M Expr := do
+/-- `?[] : T`: an instance, found by typeclass resolution right away. -/
+partial def parseInstHole (p : Nat) : M Expr := do
   advance 1
   expectTok "]"
   let ty ←
     if (← nextIsTok ":") && !(← nextIsTok ":=") then
-      advance 1; parseTerm none
-    else match exp with
-      | some e => e
-      | none => errAt p "cannot infer the type of this instance, use `?[] : T`"
+      advance 1; parseTerm
+    else errAt p "missing type annotation for this instance, use `?[] : T`"
   let d ← depth
   withAt d fun xs => do
     let inst ← synthInstance (ty.instantiateRev xs)
@@ -748,7 +724,7 @@ partial def parseBinders (term : String) : M Nat := do
         -- single binder `x : T`
         let name ← readBinderName
         expectTok ":"
-        let ty ← parseTerm none
+        let ty ← parseTerm
         pushBinder { name, type := ty }
         n := n + 1
         continue
@@ -758,33 +734,25 @@ partial def parseBinders (term : String) : M Nat := do
     while !(← nextIsTok ":") do names := names.push (← readBinderName)
     if names.isEmpty then err "expected binder name"
     advance 1
-    let ty ← parseTerm none
+    let ty ← parseTerm
     expectTok close
     for i in [0:names.size] do
       pushBinder { name := names[i]!, type := ty.liftLooseBVars 0 i, bi }
     n := n + names.size
   return n
 
-partial def parseFun (exp : Exp) : M Expr := do
-  let d ← depth
+partial def parseFun : M Expr := do
   let n ← parseBinders "=>"
-  let bodyExp := exp.map fun ex => do
-    let mut t ← ex
-    for i in [0:n] do
-      unless t.isForall do t ← whnfAt (d+i) t
-      let .forallE _ _ b _ := t | err "fun: expected type is not a function type"
-      t := b
-    return t
-  let body ← parseTerm bodyExp
+  let body ← parseTerm
   return mkLambdas (← popBinders n) body
 
 partial def parseForall : M Expr := do
   let n ← parseBinders ","
-  let body ← parseTerm none
+  let body ← parseTerm
   return mkForalls (← popBinders n) body
 
 /-- `let $m := v; body` (after `let $`) -/
-partial def parseMetaLet (exp : Exp) : M Expr := do
+partial def parseMetaLet : M Expr := do
   let inp := (← read).input
   let p := (← getPos) + 1
   let e := scanName inp p
@@ -792,28 +760,28 @@ partial def parseMetaLet (exp : Exp) : M Expr := do
   let n := mkNameOf inp p e
   setPos (skipWs inp e)
   expectTok ":="
-  let v ← parseTerm none
+  let v ← parseTerm
   expectTok ";"
   let d ← depth
   let old := (← get).metas[n]?
   modify fun s => { s with metas := s.metas.insert n (v, d, s.nextMetaId), nextMetaId := s.nextMetaId + 1 }
-  let body ← parseTerm exp
+  let body ← parseTerm
   modify fun s => { s with metas := match old with
     | some o => s.metas.insert n o
     | none => s.metas.erase n }
   return body
 
-partial def parseLet (nondep : Bool) (exp : Exp) : M Expr := do
-  if !nondep && (← peek) == 36 then return ← parseMetaLet exp
+partial def parseLet (nondep : Bool) : M Expr := do
+  if !nondep && (← peek) == 36 then return ← parseMetaLet
   let name ← readBinderName
   if (← nextIsTok ":=") then err "`let`/`have` needs a type: `let x : T := v; b`"
   expectTok ":"
-  let ty ← parseTerm none
+  let ty ← parseTerm
   expectTok ":="
-  let val ← parseTerm (some (pure ty))
+  let val ← parseTerm
   expectTok ";"
   pushBinder { name, type := ty, value? := val, nondep }
-  let body ← parseTerm (exp.map fun ex => return (← ex).liftLooseBVars 0 1)
+  let body ← parseTerm
   discard popBinder
   return .letE name ty val body nondep
 
@@ -825,20 +793,20 @@ partial def parseProj : M Expr := do
   let n := mkNameOf inp p e
   setPos (skipWs inp e)
   let i ← readNat
-  let t ← parseTerm none
+  let t ← parseTerm
   return .proj n i t
 
 /-- Parse `t : T motive M [with h]` of `cases`/`if_let`: the major premise, its type, the motive
 and the optional hypothesis name. Returns the major premise, its info, the name and the motive
 applied to the motive binders (relative to the current depth plus the motive binders). -/
 partial def parseClauses : M (Expr × MajorInfo × Option Name × Expr) := do
-  let major ← parseTerm none
+  let major ← parseTerm
   expectTok ":"
-  let ty ← parseTerm none
+  let ty ← parseTerm
   let mi ← majorInfo ty
   unless (← nextIsKw "motive") do err "expected `motive`"
   advance 6
-  let motive ← parseTerm none
+  let motive ← parseTerm
   let nb := mi.motiveBinders.size
   let body := (mkAppN (motive.liftLooseBVars 0 nb) ((Array.range nb).reverse.map mkBVar)).headBeta
   let mut h? := none
@@ -906,7 +874,7 @@ partial def buildCases (major : Expr) (mi : MajorInfo) (h? : Option Name) (T : E
       pushBinder { name := h, type := hyp }
       t := body
       nh := 1
-    let body ← parseTerm (some (pure t))
+    let body ← parseTerm
     let alt := mkLambdas (← popBinders (fieldNames.size + nh)) body
     if minors[ctor.cidx]!.isSome then errAt p m!"duplicate alternative for `{ctor.name}`"
     minors := minors.set! ctor.cidx (some alt)
@@ -964,7 +932,7 @@ partial def parseIfLet (ls : List Level) : M Expr := do
     t := body
   let .forallE _ kDom tBody _ := t.headBeta | err "if_let: unexpected minor premise type"
   pushBinder { name := (Name.mkSimple "k✝"), type := kDom }
-  let a ← parseTerm (some (pure tBody))
+  let a ← parseTerm
   let thenAlt := mkLambdas (← popBinders (fieldNames.size + 1)) a
   -- else-branch
   expectTok "else"
@@ -972,7 +940,7 @@ partial def parseIfLet (ls : List Level) : M Expr := do
   let hTy := mkApp3 (.const ``Ne [1]) natTy lhs (mkNatLit k)
   let Tx := T.instantiateRev (mi.idxs.push major)
   pushBinder { name := h, type := hTy }
-  let b ← parseTerm (some (pure (Tx.liftLooseBVars 0 1)))
+  let b ← parseTerm
   let elseFn := mkLambdas (← popBinders 1) b
   -- other alternatives: fun fields kont => kont (proof that j ≠ k)
   let mut ms := #[]
@@ -999,12 +967,12 @@ structure Result where
   expr : Expr
   holes : Array MVarId
 
-/-- Parse `input` into an `Expr` (no type inference, except for holes without a type).
+/-- Parse `input` into an `Expr` (no type inference).
 
 With `check := true`, the result is checked with the kernel. If that fails, the input is parsed
 again, recording source positions, and checked once more bottom-up (`locateError`), so that the
 error is reported at the innermost ill-typed subterm. -/
-def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr := none)
+def parse (input : String) (srcOffset : Nat := 0)
     (allowHoles := true) (globalMetas : NameMap Expr := {}) (prep : Expr → MetaM Expr := pure)
     (runTac? : Option (MVarId → String → Nat → MetaM Unit) := none) (check := false) :
     MetaM Result := do
@@ -1015,7 +983,7 @@ def parse (input : String) (srcOffset : Nat := 0) (expectedType? : Option Expr :
       { input := inp, posRef, srcOffset, allowHoles, globalMetas, prep, runTac?, record }
     let st : State := { lctxs := #[← getLCtx], linsts := #[← getLocalInstances] }
     let go : M Expr := do
-      let e ← parseTerm (expectedType?.map pure)
+      let e ← parseTerm
       unless (← peek) == 0 && (← getPos) ≥ inp.size do err "unexpected input after term"
       return e
     (go.run ctx).run st
