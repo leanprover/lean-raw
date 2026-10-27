@@ -36,7 +36,7 @@ t ::= x                              local variable (raw binder, or local from t
     | proj @S i t                    `Expr.proj`
     | let $m := t; t                 meta-let: substituted during parsing, never in the `Expr`
     | $m                             use of a meta-let; `($m a b)` is beta-reduced if `$m` is a `fun`
-    | ?h | ?h : t | ?_               named hole (type from annotation or from the expected type*)
+    | ?h | ?h : t | ?_               named hole (type from annotation, or expected type: see below)
     | ?(tac) | ?(tac) : t            hole solved right away by the tactic `tac`
     | ?[] | ?[] : t                  instance, found by typeclass resolution right away
     | cases[.{l}] t : T motive t [with h] { c₁ x… => t | c₂ y… => t … }
@@ -62,7 +62,7 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 * `if_let` compiles to a single `I.casesOn` where all other constructors share one else branch
   (continuation-passing style, the else branch occurs once). It takes the same explicit type,
   motive and universe as `cases`. `with h` binds `h : I.ctorIdx x ≠ k` in the else branch.
-* \* **No type inference.** The parser does no type inference, unification or normalization, with
+* **No type inference.** The parser does no type inference, unification or normalization, with
   one exception: a hole (`?h`, `?[]`, `?(tac)`) without `: t` gets the type expected at its
   position. That type is found by inferring the type of the function the hole is applied to, or
   from a syntactic `∀` expected type of an enclosing `fun`, `let` or `cases` alternative.
