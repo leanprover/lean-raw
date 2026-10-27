@@ -31,18 +31,18 @@ for declarations with expensive term elaboration.
 
 | file | surface bytes | raw bytes | surface Ginstr | raw Ginstr | ratio | surface elab+TC ms | raw elab ms | max spread Ginstr |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| TauCeti addition law, plain | 29.6 k | 85.0 k | 620.68 | 1.26 | 491× | 80900 | 49.5 | 0.35 |
-| TauCeti addition law, ℕ-exp | 29.7 k | 85.0 k | 10.98 | 1.26 | 9× | 809 | 50.6 | 0.00 |
-| Projective `dblX`/`negDblY`, plain | 5.2 k | 21.1 k | 54.53 | 0.166 | 328× | 6227 | 11.0 | 0.03 |
-| Projective `dblX`/`negDblY`, ℕ-exp | 5.2 k | 21.1 k | 2.96 | 0.166 | 18× | 266 | 31.2 | 0.00 |
-| `addSubMapCoeff`, plain | 3.1 k | 24.1 k | 21.35 | 0.236 | 90× | 2216 | 21.5 | 0.01 |
-| `addSubMapCoeff`, ℕ-exp | 3.2 k | 24.1 k | 7.03 | 0.236 | 30× | 637 | 11.1 | 0.01 |
-| Jacobian `negAddY`, plain | 1.7 k | 6.7 k | 4.64 | 0.203 | 23× | 425 | 4.0 | 0.01 |
-| Jacobian `negAddY`, ℕ-exp | 1.7 k | 6.7 k | 1.68 | 0.203 | 8× | 84 | 4.5 | 0.00 |
-| `cyclotomic 105 ℤ = …`, plain | 0.5 k | 2.2 k | 7.23 | 0.022 | 328× | 634 | 1.5 | 0.01 |
-| `cyclotomic 105 ℤ = …`, ℕ-exp | 0.6 k | 2.2 k | 2.28 | 0.022 | 103× | 276 | 1.6 | 0.01 |
-| eight squares identity, plain | 1.4 k | 3.5 k | 1.66 | 0.039 | 43× | 160 | 1.7 | 0.01 |
-| eight squares identity, ℕ-exp | 1.5 k | 3.5 k | 0.454 | 0.038 | 12× | 27 | 1.8 | 0.00 |
+| TauCeti addition law, plain | 29.6 k | 85.0 k | 620.51 | 1.26 | 492× | 74430 | 20.0 | 0.30 |
+| TauCeti addition law, ℕ-exp | 29.7 k | 85.0 k | 10.97 | 1.26 | 9× | 1181 | 35.5 | 0.01 |
+| Projective `dblX`/`negDblY`, plain | 5.2 k | 21.1 k | 54.52 | 0.162 | 336× | 6866 | 8.8 | 0.02 |
+| Projective `dblX`/`negDblY`, ℕ-exp | 5.2 k | 21.1 k | 2.96 | 0.165 | 18× | 269 | 8.0 | 0.00 |
+| `addSubMapCoeff`, plain | 3.1 k | 24.1 k | 21.33 | 0.235 | 91× | 3652 | 10.9 | 0.01 |
+| `addSubMapCoeff`, ℕ-exp | 3.2 k | 24.1 k | 7.03 | 0.235 | 30× | 685 | 10.6 | 0.00 |
+| Jacobian `negAddY`, plain | 1.7 k | 6.7 k | 4.64 | 0.203 | 23× | 380 | 3.4 | 0.00 |
+| Jacobian `negAddY`, ℕ-exp | 1.7 k | 6.7 k | 1.68 | 0.203 | 8× | 74 | 2.7 | 0.00 |
+| `cyclotomic 105 ℤ = …`, plain | 0.5 k | 2.2 k | 7.23 | 0.022 | 329× | 1647 | 1.8 | 0.00 |
+| `cyclotomic 105 ℤ = …`, ℕ-exp | 0.6 k | 2.2 k | 2.28 | 0.017 | 133× | 475 | 4.3 | 0.01 |
+| eight squares identity, plain | 1.4 k | 3.5 k | 1.66 | 0.038 | 43× | 144 | 1.6 | 0.00 |
+| eight squares identity, ℕ-exp | 1.5 k | 3.5 k | 0.454 | 0.038 | 12× | 30 | 1.6 | 0.00 |
 
 Sources: TauCeti `AlgebraicGeometry/EllipticCurve/Projective/AdditionLaw/Basic.lean`;
 Mathlib `AlgebraicGeometry/EllipticCurve/{Projective/Formula,Affine/AddSubMap,Jacobian/Formula}.lean`,
@@ -55,11 +55,11 @@ are integers, about 30% of them rationals over ℝ; exponents are 0–4.
 
 | N | ℝ surface Ginstr | ℝ raw Ginstr | ℝ raw bytes | ℤ surface Ginstr | ℤ raw Ginstr | ℤ raw bytes |
 |---:|---:|---:|---:|---:|---:|---:|
-| 5 | 1.78 | 0.044 | 6.1 k | 2.25 | 0.029 | 3.6 k |
-| 10 | 8.01 | 0.044 | 9.6 k | 7.59 | 0.036 | 5.4 k |
-| 20 | 23.92 | 0.063 | 12.3 k | 22.00 | 0.042 | 7.2 k |
-| 40 | 92.54 | 0.095 | 19.8 k | 102.32 | 0.054 | 10.9 k |
-| 80 | 425.65 | 0.153 | 31.7 k | 413.98 | 0.080 | 18.3 k |
+| 5 | 1.77 | 0.038 | 6.1 k | 2.25 | 0.032 | 3.6 k |
+| 10 | 8.01 | 0.048 | 9.6 k | 7.59 | 0.036 | 5.4 k |
+| 20 | 23.92 | 0.062 | 12.3 k | 22.01 | 0.037 | 7.2 k |
+| 40 | 92.51 | 0.094 | 19.8 k | 102.30 | 0.049 | 10.9 k |
+| 80 | 425.47 | 0.153 | 31.7 k | 413.99 | 0.080 | 18.3 k |
 
 * The surface elaborator is quadratic here, growing ×4–4.5 per doubling, and it exceeds the
   default `maxRecDepth` beyond about 60 terms per side.
@@ -67,30 +67,35 @@ are integers, about 30% of them rationals over ℝ; exponents are 0–4.
 
 ## Parser throughput
 
-In-process (`#raw_parse_bench`), on the 870 kB raw TauCeti file (as exported before open
-subterms were shared; the current export is 85 kB): 22.6 ms per pass, ≈ 38 MB/s
-(after an ASCII fast path in the identifier scanner; 22 MB/s before). Lean's own parser spends
-21–27 ms on the 30 kB surface file (≈ 1.2 MB/s). In the whole-file run of the raw file, our parser
-is ≈ 1.5% of the samples; the rest of the raw file's cost is Lean's declaration pipeline
-(code generation for computable defs ≈ 70 ms, `shareCommon` ≈ 44 ms, kernel ≈ 19 ms, linters).
+In-process (`#raw_parse_bench`, `perf stat` difference between 101 and 1 passes, 3 runs): parsing
+the 30 raw blocks of the TauCeti file (83 kB) and building their `Expr`s takes 52.7 M instructions
+per pass (identical in all runs; about 4 ms). The surface elaboration of the same declarations
+takes 10.97 G instructions with the ℕ-exponent workaround and 620 G without it.
+
+In the whole-file run, the rest of the raw file's cost is Lean's declaration pipeline: code
+generation for computable defs, `shareCommon`, kernel and linters.
 
 ## Holes
 
-`gen/holes.py K 5`: VC-shaped statement `∀ x0, C0 ∧ ∀ x1, C1 ∧ …` with K levels and 5 conjuncts
-each. The raw proof leaves one hole per conjunct (5K holes at depths 1..K), refined with
-`raw_refine` in `sym =>` mode. Times are for `raw_refine` alone (profiler wall time, single
-runs: indicative only).
+`gen/holes.py K 5`: a VC-shaped statement `∀ x0, C0 ∧ ∀ x1, C1 ∧ …` with K levels and 5 conjuncts
+each. The raw proof has one typed hole per conjunct, so 5K holes at depths 1..K, and is refined
+with `raw_refine` in `sym =>` mode. All goals are then closed with `admit`.
 
-| K (holes) | per hole: `elimMVarDeps` + `Sym.preprocessMVar` (first version) | shared context, direct `?n xs` |
+`holes_bench.py` reports G instructions relative to the statement with a `sorry` proof (3 runs,
+spread below 0.1). This includes `admit` and instantiating the proof; kernel checking is off
+(`debug.skipKernelTC`), because the kernel check of the final proof (about 1.8 s at K = 800)
+would dominate and is the same in both variants.
+
+| K (holes) | shared context | per hole `Sym.preprocessMVar` (`raw.sym.preprocessPerHole`) |
 |---:|---:|---:|
-| 200 (1000) | 111 ms | 33 ms |
-| 400 (2000) | 553 ms | 77 ms |
-| 800 (4000) | — | 196 ms |
+| 200 (1000) | 1.17 | 1.46 |
+| 400 (2000) | 2.67 | 3.90 |
+| 800 (4000) | 6.71 | 11.59 |
 
-For comparison, `set_option raw.sym.preprocessPerHole true` (direct `?n xs`, but
-`Sym.preprocessMVar` per hole): 49 / 151 / 494 ms. What remains is O(depth) per hole, for the
-`?n x₁ … xₙ` application and `?n`'s type, which is inherent to the delayed-assignment encoding.
-Closing all goals with `finish` takes 0.33 / 1.26 / 4.85 s.
+* The first version, which also built every hole with `elimMVarDeps`, was roughly 3× slower
+  again at K = 400 by profiler wall time.
+* What remains is O(depth) per hole, for the `?n x₁ … xₙ` application and `?n`'s type. That is
+  inherent to the delayed-assignment encoding.
 
 ## Delaborator roundtrip
 
