@@ -60,7 +60,9 @@ def prepare(src):
     imports = [l for l in lines if l.startswith("import ")]
     names = " ".join(l[len("-- EXPORT:"):] for l in lines if l.startswith("-- EXPORT:"))
     body = "\n".join(l for l in lines if not l.startswith("import ") and not l.startswith("-- EXPORT:"))
-    hdr = "\\n".join(imports) + "\\nimport RawLean\\n\\n"
+    # declarations before `-- RAW-PRELUDE-END` (e.g. structures) are copied verbatim to the raw file
+    prelude = body.split("-- RAW-PRELUDE-END")[0] if "-- RAW-PRELUDE-END" in body else ""
+    hdr = "\\n".join(imports) + "\\nimport RawLean\\n\\n" + prelude.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     with open(base + "_export.lean", "w") as f:
         f.write("\n".join(imports) + "\nimport RawLeanBench\n" + body +
                 f'\n#raw_export "{base}_raw.lean" "{hdr}" {names}\n')

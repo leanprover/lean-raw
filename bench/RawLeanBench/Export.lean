@@ -19,7 +19,10 @@ syntax (name := rawExport) "#raw_export " str str ident* : command
 @[command_elab rawExport] def elabRawExport : CommandElab := fun stx => do
   let some path := stx[1].isStrLit? | throwUnsupportedSyntax
   let some header := stx[2].isStrLit? | throwUnsupportedSyntax
-  let mut out := header ++ "set_option linter.auxLemma false\n\n"
+  let mut out := header
+  -- (Mathlib's linter, warns about the auxiliary lemmas we export)
+  if (← getOptionDecls).contains `linter.auxLemma then
+    out := out ++ "set_option linter.auxLemma false\n\n"
   let requested ← stx[3].getArgs.mapM fun id => liftCoreM <| realizeGlobalConstNoOverload id
   -- also export the file-local constants they depend on (auxiliary proofs, matchers, …)
   let env ← getEnv

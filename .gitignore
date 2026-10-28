@@ -7,3 +7,4 @@ bench/real/gen/
 *.ilean
 perf.data*
 __pycache__/
+bench/real/cfsg_nt44.lean
