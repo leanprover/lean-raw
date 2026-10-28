@@ -33,6 +33,10 @@ syntax (name := rawExport) "#raw_export " str str ident* : command
     | 0 => (order, seen)
     | fuel+1 =>
     if seen.contains n || (env.getModuleIdxFor? n).isSome then (order, seen) else
+    -- only follow auxiliary declarations (`_proof_n`, matchers, …); everything else is either
+    -- requested or provided otherwise (e.g. a structure in the raw prelude)
+    if !requested.contains n && !n.isInternalDetail && !Lean.Meta.isMatcherCore env n then
+      (order, seen) else
     let seen := seen.insert n
     match env.find? n with
     | none => (order, seen)
