@@ -184,7 +184,9 @@ partial def countOcc (e : Expr) (d : Nat) : StateM CountState Unit := do
   modify fun s => { s with counts := s.counts.insert e (c+1) }
   if c > 0 then return
   if let some (sk, ls, nodes) := abstractLits e then
-    if nodes ≥ 4 then
+    -- only for skeletons that mention no binder: open ones differ per binder level, so they
+    -- would rarely be reused, and their bodies could not use other patterns
+    if nodes ≥ 4 && (homeLevel? sk).isNone then
       let vs := ((← get).skeletons.getD sk {}).insert ls
       modify fun s => { s with skeletons := s.skeletons.insert sk vs }
   match e with
