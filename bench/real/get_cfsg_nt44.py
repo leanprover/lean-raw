@@ -10,8 +10,12 @@ Writes real/cfsg_nt44.lean for `bench.py`:
   files import RawLean, which is not a module; `@[expose]` has no effect outside modules);
 * the two structures go before `-- RAW-PRELUDE-END`, so the raw variant contains them verbatim;
 * all definitions are listed in `-- EXPORT:`.
+
+Also writes real/cfsg_nt44_nc.lean (every definition `noncomputable`, to separate the cost of code
+generation) and the hand-style raw files gen/cfsg_nt44{,_nc}_hand.lean (see `cfsg_hand.py`),
+which `bench.py` runs as a fourth variant.
 """
-import os, re, urllib.request
+import os, re, subprocess, sys, urllib.request
 
 URL = ("https://raw.githubusercontent.com/AxiomMath/CFSG/"
        "69cb972f587a3ecc035e092253167ff2e303c962/Certificates/Data/NT44Model/Inputs.lean")
@@ -34,3 +38,11 @@ with open(OUT, "w") as f:
     f.write(f"namespace {ns}\n\n" + "\n".join(defs).strip() + f"\n\nend {ns}\n\n")
     f.write("-- EXPORT: " + " ".join(names) + "\n")
 print(f"wrote {OUT}: {len(names)} definitions")
+
+nc = os.path.join(HERE, "cfsg_nt44_nc.lean")
+with open(nc, "w") as f:
+    f.write(re.sub(r"^def ", "noncomputable def ", open(OUT).read(), flags=re.M))
+os.makedirs(os.path.join(HERE, "gen"), exist_ok=True)
+hand = os.path.join(HERE, "cfsg_hand.py")
+subprocess.check_call([sys.executable, hand, OUT, os.path.join(HERE, "gen", "cfsg_nt44_hand.lean")])
+subprocess.check_call([sys.executable, hand, "--nc", nc, os.path.join(HERE, "gen", "cfsg_nt44_nc_hand.lean")])

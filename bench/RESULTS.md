@@ -60,20 +60,30 @@ almost all large `Array Nat` / `List Int` literals.
 * The `_nc` variant makes every definition `noncomputable`. This changes semantics; it is only there
   to separate the cost of code generation.
 
-| variant | surface bytes | raw bytes | surface Ginstr | raw Ginstr | ratio |
-|---|---:|---:|---:|---:|---:|
-| as is | 4.70 M | 22.8 M | 2001.7 | 638.6 | 3.1× |
-| `noncomputable` (no code generation) | 4.79 M | 22.8 M | 1440.7 | 84.6 | 17× |
+* The `hand` variant (`real/cfsg_hand.py`) is the raw file one would write directly. It has
+  file-level `raw_meta`s per element type, list cells taking the literal and the tail
+  (`($n 248 tl)`), plain `cons` chains, and surface signatures. The delaborator export instead
+  repeats its meta-lets in every definition, writes `($cons ($ofNat 248) …)`, and keeps the
+  `have` chunks the surface elaborator puts into long list literals. Both raw variants evaluate
+  `inputs ()` to the same value as the surface file.
 
-* **Code generation** (LCNF and IR) for the computable definitions costs about 555 G instructions
-  in both variants. It dominates the raw run and limits the whole-file speedup to 3×.
-* **Without code generation:** elaboration and typeclass inference (about 160 s by the profiler)
-  are replaced by about 3 s of raw elaboration.
+| variant | surface | raw export | hand raw | ratio surface / hand |
+|---|---:|---:|---:|---:|
+| bytes | 4.70 M | 22.8 M | 7.90 M | |
+| Ginstr, as is | 1996.1 | 638.7 | 627.3 | 3.2× |
+| Ginstr, `noncomputable` | 1440.9 | 84.6 | 82.1 | 17.5× |
+| Ginstr, code generation (difference) | 555.1 | 554.1 | 545.2 | |
+
+* **Code generation** (LCNF and IR) for the computable definitions costs about 550 G instructions
+  in all variants. It dominates the raw runs and limits the whole-file speedup to 3×. Flat
+  `cons` chains (up to 448 deep) cost it nothing extra compared with the `have`-chunked lists.
+* **Without code generation:** elaboration and typeclass inference (about 150 s by the profiler)
+  are replaced by 3–4 s of raw elaboration. The hand variant elaborates its surface signatures.
+  It is still slightly cheaper overall, because it builds smaller terms and has less to parse.
 * **Original module file:** measured once without baseline subtraction (it has no imports), it
   takes 1731 G instructions.
-* **Raw text** is still 4.8× the surface size. Each element is `($cons ($ofNat 248) …)`. A
-  meta-let parametrised over the tail as well, `($c 248 …)`, would bring it close to the surface
-  size, but the delaborator only parametrises over literals.
+* **Raw text:** the export is 4.8× the surface size, the hand variant 1.7×. A delaborator that
+  parametrises meta-lets over non-literal subterms, too, would close most of that gap.
 
 ## Synthetic polynomials
 

@@ -7,6 +7,7 @@ Each SURFACE.lean must start with its imports and contain a line `-- EXPORT: nam
 naming the declarations to export. For each file we
   1. generate X_raw.lean (via `#raw_export`, i.e. the raw delaborator),
   2. generate X_surface.lean (same, but also importing RawLean) and X_empty.lean (imports only),
+     (if X_hand.lean exists in the output directory, it is run as a fourth variant),
   3. run the three variants interleaved REPS times with `lean --profile` under `perf stat`, and
      report median [min, max] of instructions and wall time (minus the import-only baseline of
      the same iteration). Instructions are the primary metric; the machine is shared, so wall
@@ -98,16 +99,18 @@ def main():
     for src in a.files:
         base = prepare(os.path.abspath(src))
         variants = ["empty", "surface", "raw"]
+        # an optional hand-written raw variant, e.g. from real/cfsg_hand.py
+        if os.path.exists(f"{base}_hand.lean"): variants.append("hand")
         runs = {v: [] for v in variants}
         # interleave the variants, so that load changes affect all of them alike
         for _ in range(a.n):
             for v in variants:
                 runs[v].append(run_lean(f"{base}_{v}.lean"))
-        sizes = {v: os.path.getsize(f"{base}_{v}.lean") for v in ["surface", "raw"]}
+        sizes = {v: os.path.getsize(f"{base}_{v}.lean") for v in variants[1:]}
         results[os.path.basename(base)] = {"runs": runs, "bytes": sizes}
-        print(f"== {os.path.basename(base)}  (surface {sizes['surface']} B, raw {sizes['raw']} B, n={a.n})")
+        print(f"== {os.path.basename(base)}  ({', '.join(f'{v} {b} B' for v, b in sizes.items())}, n={a.n})")
         print(f"   {'':8} {'Ginstr (−empty)':>24} {'wall ms (−empty)':>24} {'elab ms':>9} {'TC ms':>9} {'kernel ms':>9}")
-        for v in ["surface", "raw"]:
+        for v in variants[1:]:
             gi = stat(runs[v], "Ginstr", runs["empty"])
             ms = stat(runs[v], "ms", runs["empty"])
             el = stat(runs[v], "elaboration")[0]

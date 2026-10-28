@@ -155,7 +155,8 @@ theorem t : ∀ n : Nat, n + 0 = n :=
 * `raw_def` / `raw_theorem`: parse and `addDecl` directly, bypassing the `def` pipeline.
 * Delab: share application patterns parametrised over non-literal subterms too, e.g.
   `($c 248 tl)` for `($cons ($ofNat 248) tl)` in big list literals (the CFSG raw file is 4.8× the
-  surface text). The parameter types would have to be found by the delaborator.
+  surface text, a hand-written one 1.7×). The parameter types would have to be found by the
+  delaborator.
 * Hash-cons while parsing (Sym invariants, kernel sharing).
 * Maybe: literal arithmetic `{n - 1}` in meta-lets (for now: explicit literal parameters).
 * Parser: name/constant cache keyed by source bytes.
