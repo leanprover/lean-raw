@@ -48,6 +48,33 @@ Sources: TauCeti `AlgebraicGeometry/EllipticCurve/Projective/AdditionLaw/Basic.l
 Mathlib `AlgebraicGeometry/EllipticCurve/{Projective/Formula,Affine/AddSubMap,Jacobian/Formula}.lean`,
 `Counterexamples/Cyclotomic105.lean`, `Algebra/Ring/Identities.lean`.
 
+## CFSG certificate data
+
+`NT44Model/Inputs.lean` from [AxiomMath/CFSG](https://github.com/AxiomMath/CFSG) (commit
+69cb972f, `Certificates/Data/NT44Model/Inputs.lean`), downloaded and prepared by
+`real/get_cfsg_nt44.py`. It is a 4.7 MB self-contained file: two structures and 5,911 definitions,
+almost all large `Array Nat` / `List Int` literals.
+* The benchmark copy drops `module`, `public section` and `@[expose]`, so that it can import
+  RawLean.
+* The structures are copied verbatim into the raw file (`-- RAW-PRELUDE-END`).
+* The `_nc` variant makes every definition `noncomputable`. This changes semantics; it is only there
+  to separate the cost of code generation.
+
+| variant | surface bytes | raw bytes | surface Ginstr | raw Ginstr | ratio |
+|---|---:|---:|---:|---:|---:|
+| as is | 4.70 M | 22.8 M | 2001.7 | 638.6 | 3.1× |
+| `noncomputable` (no code generation) | 4.79 M | 22.8 M | 1440.7 | 84.6 | 17× |
+
+* **Code generation** (LCNF and IR) for the computable definitions costs about 555 G instructions
+  in both variants. It dominates the raw run and limits the whole-file speedup to 3×.
+* **Without code generation:** elaboration and typeclass inference (about 160 s by the profiler)
+  are replaced by about 3 s of raw elaboration.
+* **Original module file:** measured once without baseline subtraction (it has no imports), it
+  takes 1731 G instructions.
+* **Raw text** is still 4.8× the surface size. Each element is `($cons ($ofNat 248) …)`. A
+  meta-let parametrised over the tail as well, `($c 248 …)`, would bring it close to the surface
+  size, but the delaborator only parametrises over literals.
+
 ## Synthetic polynomials
 
 `gen/poly.py N 2 R`: two statements `P = P'` in `x y z : R` with N monomials per side. Coefficients

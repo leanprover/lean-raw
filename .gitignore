@@ -8,3 +8,4 @@ bench/real/gen/
 perf.data*
 __pycache__/
 bench/real/cfsg_nt44.lean
+bench/real/cfsg_nt44_nc.lean
