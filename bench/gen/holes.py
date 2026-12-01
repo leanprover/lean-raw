@@ -23,13 +23,15 @@ def conjProof(x, i):
         return f"(@And.intro {ps[j]} {rest} (?h{i}_{j} : {ps[j]}) {go(j+1)})"
     return go(0)
 print("import RawLean\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n")
-print("raw_meta $add := raw⟦ (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat)) ⟧")
-print("raw_meta $eq := raw⟦ (@Eq.{1} @Nat) ⟧")
-print(f"raw_meta $r{K} := raw⟦ @True ⟧")
+# the statement's parts, as meta-lets shared by the statement and the proof
+lets = ["raw_let $add := (@HAdd.hAdd.{0,0,0} @Nat @Nat @Nat (@instHAdd.{0} @Nat @instAddNat));",
+        "raw_let $eq := (@Eq.{1} @Nat);",
+        f"raw_let $r{K} := @True;"]
 for i in reversed(range(K)):
-    print(f"raw_meta $r{i} := raw⟦ ∀ x{i} : @Nat, (@And {conj(f'x{i}')} $r{i+1}) ⟧")
+    lets.append(f"raw_let $r{i} := ∀ x{i} : @Nat, (@And {conj(f'x{i}')} $r{i+1});")
+lets = "\n  ".join(lets)
 proof = "@True.intro"
 for i in reversed(range(K)):
     proof = f"fun x{i} : @Nat => (@And.intro {conj(f'x{i}')} $r{i+1} {conjProof(f'x{i}', i)} {proof})"
-print(f"\ntheorem t : raw⟦ $r0 ⟧ := by\n  sym =>\n    raw_refine⟦ {proof} ⟧")
+print(f"theorem t : raw⟦\n  {lets}\n  $r0 ⟧ := by\n  sym =>\n    refine raw⟦\n  {lets}\n  {proof} ⟧")
 print("    repeat finish")

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Instruction counts for `raw_refine` with many holes (see gen/holes.py).
+"""Instruction counts for `refine raw⟦ … ⟧` in `sym =>` mode with many holes (see gen/holes.py).
 
 usage: holes_bench.py [-n REPS] K...
-For each K, three variants of the K-level, 5-holes-per-level statement are run interleaved:
+For each K, two variants of the K-level, 5-holes-per-level statement are run interleaved:
   base     -- the statement, proof `sorry`
-  shared   -- `raw_refine`, holes share the preprocessed local context (default)
-  perhole  -- `raw_refine` with `raw.sym.preprocessPerHole` (Sym.preprocessMVar on every hole)
+  shared   -- `refine raw⟦ … ⟧`, holes share the preprocessed local context
 All goals are closed with `admit`, and kernel checking is off (`debug.skipKernelTC`), so the
-difference to `base` is the cost of `raw_refine` (plus `admit` and instantiating the proof).
+difference to `base` is the cost of `refine raw⟦ … ⟧` (plus `admit` and instantiating the proof).
 """
 import os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +32,6 @@ for K in map(int, args):
     files = {
         "base": text[:stmt_end] + ":= sorry\n",
         "shared": text,
-        "perhole": text.replace("set_option maxHeartbeats 0", "set_option maxHeartbeats 0\nset_option raw.sym.preprocessPerHole true"),
     }
     paths = {}
     for v, t in files.items():
@@ -43,6 +41,6 @@ for K in map(int, args):
     for _ in range(n):
         for v in files:
             runs[v].append(run_lean(paths[v], profile=False))
-    for v in ["shared", "perhole"]:
+    for v in ["shared"]:
         d = [r["Ginstr"] - b["Ginstr"] for r, b in zip(runs[v], runs["base"])]
         print(f"K={K:4d} ({5*K} holes) {v:8} {med(d):7.2f} Ginstr  [{min(d):.2f}, {max(d):.2f}]", flush=True)

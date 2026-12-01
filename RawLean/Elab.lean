@@ -2,35 +2,81 @@
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Joachim Breitner
 -/
-/-
-Raw Lean: syntax, term elaborator and commands.
--/
+import Lean
 import RawLean.Parser
 import RawLean.Delab
 
-open Lean Elab Term Meta Parser PrettyPrinter
+/-!
+Elaborators for raw terms: `raw⟦ … ⟧`, `show_raw_term` (term and tactic) and `#print raw`. The
+format and its parser are described in `RawLean/Parser.lean`.
 
-namespace RawLean
+This file is specific to the package: in core, the syntax is declared by builtin parsers, and
+`raw⟦ … ⟧` and `show_raw_term` block implicit lambdas directly (`blockImplicitLambda`). Here,
+they expand to `no_implicit_lambda%` around an internal node instead. The elaborators are the
+same as in core.
+-/
 
-/-- The body of a raw block: everything up to the next `⟧`, as a single atom. -/
-def rawBody : Parser where
+namespace Lean.Elab.RawTerm
+open Meta Term Parser PrettyPrinter
+
+/-! ## Syntax -/
+
+/-- The body of `raw⟦ … ⟧`: everything up to the next `⟧`, as a single atom. -/
+def rawTermBody : Parser where
   fn := rawFn (takeUntilFn (· == '⟧')) (trailingWs := false)
 
-@[combinator_formatter rawBody] def rawBody.formatter : Formatter := Formatter.visitAtom .anonymous
-@[combinator_parenthesizer rawBody] def rawBody.parenthesizer : Parenthesizer :=
-  Parenthesizer.visitToken
+@[combinator_parenthesizer rawTermBody]
+def rawTermBody.parenthesizer := Parenthesizer.visitToken
 
-/-- `raw⟦ … ⟧` elaborates a term in the raw Lean format. -/
-@[term_parser] def rawTerm := leading_parser "raw⟦" >> rawBody >> "⟧"
+@[combinator_formatter rawTermBody]
+def rawTermBody.formatter := Formatter.visitAtom .anonymous
 
-/-- Internal: the node `raw⟦ … ⟧` expands to, see `expandRawTerm`. -/
-@[term_parser] def rawTermCore := leading_parser "raw_core⟦" >> rawBody >> "⟧"
+/--
+`raw⟦ t ⟧` is the term `t` written in the raw term format: fully explicit, with no elaboration.
+Constants are written `@Name.{levels}`, applications are always parenthesized, and repeated
+subterms can be bound by meta-lets `raw_let $x := v; b`, which are substituted while parsing. There
+is no implicit argument insertion, unification, typeclass resolution or numeral elaboration; type
+correctness is left to the kernel (or checked right away with `set_option raw.check true`).
+See `RawLean/Parser.lean` for the grammar, and `show_raw_term` to obtain raw terms.
+-/
+@[term_parser] def rawTerm := leading_parser
+  "raw⟦" >> rawTermBody >> "⟧"
 
-/-- File-level meta-lets defined with `raw_meta`. -/
-initialize rawMetaExt : EnvExtension (NameMap Expr) ←
-  registerEnvExtension (pure {}) (asyncMode := .sync)
+/-- Internal: what `raw⟦ … ⟧` expands to, see `expandRawTerm`. -/
+@[term_parser] def rawTermCore := leading_parser
+  "raw_core⟦" >> rawTermBody >> "⟧"
 
-def getGlobalMetas : CoreM (NameMap Expr) := return rawMetaExt.getState (← getEnv)
+/-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
+expansion, so the raw term is wrapped in `no_implicit_lambda%`. -/
+@[macro rawTerm] def expandRawTerm : Macro := fun stx =>
+  return mkNode ``Lean.Parser.Term.noImplicitLambda
+    #[mkAtom "no_implicit_lambda%", stx.setKind ``rawTermCore]
+
+/--
+`show_raw_term e` elaborates `e` and suggests replacing it by the result as a raw term
+`raw⟦ … ⟧`. Auxiliary declarations created while elaborating `e` (matchers, abstracted proofs)
+are inlined.
+-/
+syntax (name := showRawTerm) "show_raw_term " term : term
+
+/-- Internal: what `show_raw_term e` expands to. -/
+syntax (name := showRawTermImpl) "show_raw_term_elab " term : term
+
+macro_rules (kind := showRawTerm)
+  | `(show_raw_term%$tk $t) => `(no_implicit_lambda% (show_raw_term_elab%$tk $t))
+
+/--
+`show_raw_term tac` runs `tac` and suggests replacing it by `exact raw⟦ … ⟧` with the resulting
+proof term as a raw term (see `raw⟦ … ⟧`), or by `refine raw⟦ … ⟧` with the remaining goals as
+typed holes.
+-/
+syntax (name := showRawTermTac) "show_raw_term " tacticSeq : tactic
+
+/-- Prints the type and value of a declaration as raw terms (see `raw⟦ … ⟧`), for debugging.
+Attributes and other properties of the declaration are not shown. -/
+syntax (name := printRaw) "#print " &"raw " ident : command
+
+/-! ## Elaborators -/
 
 register_option raw.check : Bool := {
   defValue := false
@@ -53,51 +99,21 @@ def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
       Tactic.run mvarId (Tactic.evalTactic stx)).run ctx st
     unless gs.isEmpty do throwErrorAt ref "`?({src})` left goals open"
 
-/-- Parse the raw block `stx` (a `rawTerm`). -/
-def parseRawStx (stx : Syntax) (allowHoles := true)
-    (prep : Expr → MetaM Expr := pure) (bodyIdx := 1) : TermElabM Result := do
-  let body := stx[bodyIdx]
-  let some pos := body.getPos? | throwError "raw block without position"
-  parse body.getAtomVal pos.byteIdx allowHoles (← getGlobalMetas) prep
-    (some (← mkRunTac)) (check := raw.check.get (← getOptions))
-
-/-- Implicit lambdas are decided on the syntax kind before an elaborator runs, but after macro
-expansion, so we wrap the raw block in `no_implicit_lambda%` (raw terms are fully explicit). -/
-@[macro rawTerm] def expandRawTerm : Macro := fun stx =>
-  return mkNode ``Lean.Parser.Term.noImplicitLambda
-    #[mkAtom "no_implicit_lambda%", stx.setKind ``rawTermCore]
+/-- Parse the body of the raw term `stx` (a `rawTerm` or `rawTermCore`). -/
+def parseRawStx (stx : Syntax) (prep : Expr → MetaM Expr := pure) : TermElabM Result := do
+  let body := stx[1]
+  let some pos := body.getPos? | throwError "raw term without position"
+  parse body.getAtomVal pos.byteIdx (prep := prep) (runTac? := some (← mkRunTac))
+    (check := raw.check.get (← getOptions))
 
 @[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx _ => do
-  let r ← parseRawStx stx
-  return r.expr
+  return (← parseRawStx stx).expr
 
-/-- `raw_meta $m := raw⟦ … ⟧` defines a meta-let `$m` that is available in all later raw blocks
-of the current file. -/
-syntax (name := rawMeta) "raw_meta " "$" ident " := " rawTerm : command
-
-@[command_elab rawMeta] def elabRawMeta : Command.CommandElab := fun stx => do
-  let n := stx[2].getId
-  Command.liftTermElabM do
-    let r ← parseRawStx stx[4] (allowHoles := false)
-    let e ← instantiateMVars r.expr
-    if e.hasFVar || e.hasMVar || e.hasLooseBVars then
-      throwError "raw_meta: value must be closed"
-    modifyEnv fun env => rawMetaExt.modifyState env (·.insert n e)
-
-/-- Print `e` as a raw block. Constants created since `oldEnv` (matchers, abstracted proofs, …)
-are inlined, since the raw block replaces the code that created them. -/
-def toRawBlock (oldEnv : Environment) (e : Expr) : MetaM String := do
+/-- Print `e` as a raw term. Constants created since `oldEnv` (matchers, abstracted proofs, …)
+are inlined, since the raw term replaces the code that created them. -/
+def toRawTermText (oldEnv : Environment) (e : Expr) : MetaM String := do
   let e ← Delab.inlineNewConsts oldEnv (← instantiateMVars e).headBeta
   return "raw⟦ " ++ (← Delab.exprToRaw e) ++ " ⟧"
-
-/-- `show_raw_term e` elaborates `e` and suggests replacing it by the result in raw syntax. -/
-syntax (name := showRawTerm) "show_raw_term " term : term
-
-/-- Implementation of the `show_raw_term` term elaborator. -/
-syntax (name := showRawTermImpl) "show_raw_term_elab " term : term
-
-macro_rules (kind := showRawTerm)
-  | `(show_raw_term%$tk $t) => `(no_implicit_lambda% (show_raw_term_elab%$tk $t))
 
 @[term_elab showRawTermImpl] def elabShowRawTerm : TermElab := fun stx ty => do
   let oldEnv ← getEnv
@@ -105,12 +121,8 @@ macro_rules (kind := showRawTerm)
   let ty := ty.map fun ty => (annotation? `noImplicitLambda ty).getD ty
   let e ← elabTermEnsuringType stx[1] ty
   synthesizeSyntheticMVarsNoPostponing
-  Meta.Tactic.TryThis.addSuggestion stx[0] (← toRawBlock oldEnv e) (origSpan? := ← getRef)
+  Tactic.TryThis.addSuggestion stx[0] (← toRawTermText oldEnv e) (origSpan? := ← getRef)
   return e
-
-/-- `show_raw_term tac` runs `tac` and suggests replacing it by `exact raw⟦ … ⟧` (or
-`refine raw⟦ … ⟧`, with the remaining goals as typed holes). -/
-syntax (name := showRawTermTac) "show_raw_term " tacticSeq : tactic
 
 @[tactic showRawTermTac] def evalShowRawTerm : Tactic.Tactic := fun stx =>
   Tactic.withMainContext do
@@ -119,12 +131,8 @@ syntax (name := showRawTermTac) "show_raw_term " tacticSeq : tactic
     Tactic.evalTactic stx[1]
     let e ← instantiateMVars (mkMVar g)
     let tac := if e.hasExprMVar then "refine" else "exact"
-    Meta.Tactic.TryThis.addSuggestion stx[0] (tac ++ " " ++ (← toRawBlock oldEnv e))
+    Tactic.TryThis.addSuggestion stx[0] (tac ++ " " ++ (← toRawTermText oldEnv e))
       (origSpan? := stx)
-
-/-- `#print raw c` shows the type and value of the constant `c` in raw syntax, for debugging.
-Attributes and other properties of `c` are not shown. -/
-syntax (name := printRaw) "#print " &"raw " ident : command
 
 @[command_elab printRaw] def elabPrintRaw : Command.CommandElab := fun stx =>
   Command.liftTermElabM do
@@ -148,34 +156,39 @@ partial def findDiff (a b : Expr) : Option (Expr × Expr) :=
     | _, _ => none
   sub.orElse fun _ => some (a, b)
 
-def describeNode : Expr → String
+/-- A description of the top of `e`, without expanding its (possibly shared) subterms. -/
+private def describeNode : Expr → String
   | .lam n _ _ bi => s!"lam {n} {repr bi}"
   | .forallE n _ _ bi => s!"forall {n} {repr bi}"
   | .letE n _ _ _ nd => s!"let {n} nondep={nd}"
-  | e => ((toString e).take 300).toString
+  | e@(.app ..) => s!"application of {sketch e.getAppFn} to {e.getAppNumArgs} arguments"
+  | e => sketch e
+where
+  sketch : Expr → String
+    | .const n _ => s!"constant {n}"
+    | .bvar i => s!"#{i}"
+    | .fvar x => s!"free variable {x.name}"
+    | .mvar m => s!"metavariable {m.name}"
+    | .lit (.natVal v) => s!"literal {v}"
+    | .lit (.strVal v) => s!"literal {repr (v.take 50).toString}"
+    | .sort l => s!"sort {l}"
+    | .proj s i _ => s!"projection {s}.{i}"
+    | .mdata .. => "metadata"
+    | .app .. => "application"
+    | .lam .. => "fun"
+    | .forallE .. => "∀"
+    | .letE .. => "let"
 
-/-- Delaborate `e`, parse it again, and compare. Returns an error description on failure. -/
-def roundtrip (e : Expr) (share := true) (maxBytes := 0) : MetaM (Option String) := do
-  let s ← try Delab.exprToRaw e share maxBytes catch ex => return some s!"delab: {← ex.toMessageData.toString}"
-  let r ← try parse s (allowHoles := false) catch ex =>
-    return some s!"parse: {← ex.toMessageData.toString}\n{s.take 2000}"
-  if r.expr == Delab.stripMData e then return none
-  let e := Delab.stripMData e
-  let some (x, y) := findDiff e r.expr | return some "mismatch (?)"
+/-- Print `e` as a raw term, parse it again and compare (modulo `mdata`). Returns a description
+of the problem, if any. -/
+def roundtrip (e : Expr) (maxBytes := 0) : MetaM (Option String) := do
+  let s ← try Delab.exprToRaw e (maxBytes := maxBytes)
+    catch ex => return some s!"delab: {← ex.toMessageData.toString}"
+  let r ← try parse s (allowHoles := false)
+    catch ex => return some s!"parse: {← ex.toMessageData.toString}\n{s.take 2000}"
+  let e := stripMData e
+  if r.expr == e then return none
+  let some (x, y) := findDiff e r.expr | return some "mismatch"
   return some s!"mismatch: {describeNode x} vs. {describeNode y}\n{s.take 2000}"
 
-/-- `#raw_roundtrip c₁ c₂ …` checks that the types and values of the given constants survive
-delaboration to raw syntax and parsing back. -/
-syntax (name := rawRoundtrip) "#raw_roundtrip " ident+ : command
-
-@[command_elab rawRoundtrip] def elabRawRoundtrip : Command.CommandElab := fun stx =>
-  Command.liftTermElabM do
-    for id in stx[1].getArgs do
-      let n ← realizeGlobalConstNoOverload id
-      let ci ← getConstInfo n
-      if let some err ← roundtrip ci.type then logErrorAt id m!"{n} (type): {err}"
-      if let some v := ci.value? (allowOpaque := true) then
-        if let some err ← roundtrip v then logErrorAt id m!"{n} (value): {err}"
-      logInfoAt id m!"{n}: roundtrip ok"
-
-end RawLean
+end Lean.Elab.RawTerm

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Copy the raw-term implementation and tests from a lean4 checkout into this package.
+
+usage: script/sync_from_core.py LEAN4_CHECKOUT
+
+The files shared with core are copied with their module headers turned into package imports;
+they keep core's namespace `Lean.Elab.RawTerm`, so that they stay identical to core apart from
+the header. Package-specific parts (the syntax, which core declares as builtin parsers, and the
+`sym =>` integration) live in `RawLean/Elab.lean` and `RawLean/Sym.lean` and are not copied.
+Tests are copied to `tests/` with `import RawLean` added.
+"""
+import os, re, sys
+
+CORE = sys.argv[1]
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+LIB = {  # core file → package file
+    "src/Lean/Elab/RawTerm/Subst.lean": "RawLean/Subst.lean",
+    "src/Lean/Elab/RawTerm/Parser.lean": "RawLean/Parser.lean",
+    "src/Lean/Elab/RawTerm/Delab.lean": "RawLean/Delab.lean",
+    "src/Lean/Elab/Tactic/Grind/RawRefine.lean": "RawLean/RawRefine.lean",
+}
+TESTS = {  # core test → package test
+    "tests/elab/rawTermBasic.lean": "tests/Basic.lean",
+    "tests/elab/rawTermCheck.lean": "tests/Check.lean",
+    "tests/elab/rawTermExamples.lean": "tests/Examples.lean",
+    "tests/elab/rawTermSym.lean": "tests/Sym.lean",
+    "tests/elab/rawTermSharing.lean": "tests/Sharing.lean",
+    "tests/elab/rawTermRoundtrip.lean": "tests/Roundtrip.lean",
+    "tests/elab/showRawTerm.lean": "tests/ShowRawTerm.lean",
+    "tests/elab_bench/rawTermListLiterals.lean": "tests/bench/ListLiterals.lean",
+    "tests/elab_bench/rawTermRoundtrip.lean": "tests/bench/Roundtrip.lean",
+}
+
+def lib(src):
+    lines = src.split("\n")
+    out, imports, in_header = [], [], True
+    for l in lines:
+        if in_header and l in ("module", "prelude"):
+            continue
+        m = re.match(r"(public )?import (\S+)$", l)
+        if in_header and m:
+            imports.append(m.group(2))
+            continue
+        if in_header and l.startswith("/-!"):
+            # the module doc ends the import block
+            pkg = sorted({"RawLean." + i.split(".")[-1] for i in imports
+                          if i.startswith("Lean.Elab.RawTerm.")}
+                         | ({"RawLean.Elab"} if "Lean.Elab.RawTerm" in imports else set()))
+            out += ["import Lean"] + [f"import {i}" for i in pkg] + [""]
+            in_header = False
+        if not in_header and l == "public section":
+            continue
+        out.append(l)
+    s = "\n".join(out)
+    s = re.sub(r"\n\n\n+", "\n\n", s)
+    s = s.replace("register_builtin_option ", "register_option ")
+    s = s.replace("builtin_initialize ", "initialize ")
+    return s
+
+# modules renamed in core since the Lean release this package targets
+RENAMES = {"Std.Internal.Sat": "Std.Sat"}
+
+def test(src):
+    """Add `import RawLean` without changing line numbers (tests mention some in messages)."""
+    for new, old in RENAMES.items():
+        src = src.replace(new, old)
+    lines = src.split("\n")
+    if "import Lean" in lines:
+        lines[lines.index("import Lean")] = "import RawLean"
+        return "\n".join(lines)
+    # drop the first empty line instead (the one after the module docstring)
+    i = lines.index("")
+    return "\n".join(["import RawLean"] + lines[:i] + lines[i + 1:])
+
+for c, p in LIB.items():
+    with open(os.path.join(HERE, p), "w") as f:
+        f.write(lib(open(os.path.join(CORE, c)).read()))
+    print(f"{c} -> {p}")
+for c, p in TESTS.items():
+    os.makedirs(os.path.dirname(os.path.join(HERE, p)), exist_ok=True)
+    with open(os.path.join(HERE, p), "w") as f:
+        f.write(test(open(os.path.join(CORE, c)).read()))
+    print(f"{c} -> {p}")

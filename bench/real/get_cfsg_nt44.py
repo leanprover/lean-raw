@@ -12,8 +12,7 @@ Writes real/cfsg_nt44.lean for `bench.py`:
 * all definitions are listed in `-- EXPORT:`.
 
 Also writes real/cfsg_nt44_nc.lean (every definition `noncomputable`, to separate the cost of code
-generation) and the hand-style raw files gen/cfsg_nt44{,_nc}_hand.lean (see `cfsg_hand.py`),
-which `bench.py` runs as a fourth variant.
+generation).
 """
 import os, re, subprocess, sys, urllib.request
 
@@ -42,7 +41,3 @@ print(f"wrote {OUT}: {len(names)} definitions")
 nc = os.path.join(HERE, "cfsg_nt44_nc.lean")
 with open(nc, "w") as f:
     f.write(re.sub(r"^def ", "noncomputable def ", open(OUT).read(), flags=re.M))
-os.makedirs(os.path.join(HERE, "gen"), exist_ok=True)
-hand = os.path.join(HERE, "cfsg_hand.py")
-subprocess.check_call([sys.executable, hand, OUT, os.path.join(HERE, "gen", "cfsg_nt44_hand.lean")])
-subprocess.check_call([sys.executable, hand, "--nc", nc, os.path.join(HERE, "gen", "cfsg_nt44_nc_hand.lean")])

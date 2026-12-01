@@ -48,20 +48,20 @@ syntax (name := rawExport) "#raw_export " str str ident* : command
     (order, seen) := visit 1000 n order seen
   for n in order do
     let ci ← getConstInfo n
-    let ty ← liftTermElabM <| RawLean.Delab.exprToRaw ci.type
+    let ty ← liftTermElabM <| Lean.Elab.RawTerm.Delab.exprToRaw ci.type
     let us := if ci.levelParams.isEmpty then "" else
       ".{" ++ ", ".intercalate (ci.levelParams.map toString) ++ "}"
     let nm := s!"_root_.{n}{us}"
     match ci with
     | .defnInfo d =>
-      let v ← liftTermElabM <| RawLean.Delab.exprToRaw d.value
+      let v ← liftTermElabM <| Lean.Elab.RawTerm.Delab.exprToRaw d.value
       let nc := if isNoncomputable (← getEnv) n then "noncomputable " else ""
       out := out ++ s!"{nc}def {nm} : raw⟦\n{ty}\n⟧ := raw⟦\n{v}\n⟧\n\n"
     | .thmInfo t =>
       if requested.contains n then
         out := out ++ s!"theorem {nm} : raw⟦\n{ty}\n⟧ := sorry\n\n"
       else -- auxiliary lemma: export with its proof
-        let v ← liftTermElabM <| RawLean.Delab.exprToRaw t.value
+        let v ← liftTermElabM <| Lean.Elab.RawTerm.Delab.exprToRaw t.value
         out := out ++ s!"theorem {nm} : raw⟦\n{ty}\n⟧ := raw⟦\n{v}\n⟧\n\n"
     | _ => throwError "#raw_export: unsupported declaration {n}"
   IO.FS.writeFile path out

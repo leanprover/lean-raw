@@ -1,21 +1,26 @@
 /-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
+
 Authors: Joachim Breitner
 -/
-/-
+
+import Lean
+import RawLean.Parser
+
+/-!
 Raw Lean delaborator: prints an `Expr` in the raw format.
 
 Closed subterms that occur more than once are bound by top-level meta-lets (`$name := …;`), so
 the output is linear in the size of the expression DAG (as far as closed subterms go).
 -/
-import RawLean.Parser
 
 open Lean Meta
 
-namespace RawLean.Delab
+namespace Lean.Elab.RawTerm.Delab
 
 def keywords : Std.HashSet String := Std.HashSet.ofList
-  ["fun", "forall", "let", "have", "proj", "Sort", "Type", "Prop", "cases", "if_let",
+  ["fun", "forall", "let", "have", "raw_let", "proj", "Sort", "Type", "Prop", "cases", "if_let",
    "as", "with", "return", "then", "else", "_"]
 
 def isIdent (s : String) : Bool :=
@@ -59,7 +64,9 @@ def strLitToRaw (s : String) : String := Id.run do
     else if c == '\\' then r := r ++ "\\\\"
     else if c == '\n' then r := r ++ "\\n"
     else if c == '\t' then r := r ++ "\\t"
-    else if c.toNat < 32 then r := r ++ "\\u{" ++ String.ofList (Nat.toDigits 16 c.toNat) ++ "}"
+    -- `⟧` would end the raw term
+    else if c.toNat < 32 || c == '⟧' then
+      r := r ++ "\\u{" ++ String.ofList (Nat.toDigits 16 c.toNat) ++ "}"
     else r := r.push c
   return r ++ "\""
 
@@ -69,11 +76,16 @@ def isAtomic : Expr → Bool
   | .bvar .. | .fvar .. | .mvar .. | .sort .. | .const .. | .lit .. => true
   | _ => false
 
+/-- Atomic terms are not shared, except holes: a hole that occurs several times is printed once,
+with a meta-let, so that parsing gives one hole again. -/
+def isUnshared (e : Expr) : Bool :=
+  isAtomic e && !e.isMVar
+
 /-! ## Sharing modulo literals
 
 Closed subterms that only differ in their natural number literals (e.g. Mathlib numerals
 `OfNat.ofNat ℝ 865 (instOfNatAtLeastTwo 865 … 864 … 863 …)`) are bound by a parametric meta-let
-`let $ofNat := fun (n n_1 n_2 : @Nat) => …;` and printed as `($ofNat 865 864 863)`. Literal
+`raw_let $ofNat := fun (n n_1 n_2 : @Nat) => …;` and printed as `($ofNat 865 864 863)`. Literal
 positions that are equal in all uses share a parameter; positions that are constant stay literal.
 -/
 
@@ -148,9 +160,15 @@ def mkLitPattern (vs : Array (Array Nat)) : LitPattern := Id.run do
 /-! ## Locally nameless traversal
 
 Both the counting and the printing pass instantiate binder bodies with *level markers*: free
-variables `_raw_lvl.k` standing for the binder at de Bruijn level `k`. This way, an open subterm
-like `instHAdd R inst` is the same `Expr` at every depth below the binders of `R` and `inst`, and
-can be shared by a meta-let placed right after the innermost binder it mentions (its *home*).
+variables `_raw_lvl.k` standing for a binder. A binder's level is one more than the highest level
+mentioned by the binder term (or `0` if it mentions none), so it does not depend on where the
+term occurs. This way, an open subterm like `instHAdd R inst` is the same `Expr` at every depth
+below the binders of `R` and `inst`, a closed term is the same `Expr` everywhere, and both can be
+shared by a meta-let placed right after the innermost binder they mention (their *home*).
+
+The levels of binders are not their depths: an inner binder can have the level of an outer
+binder that it does not mention, and then shadows it. The printer therefore maps each level to
+the innermost binder with that level.
 -/
 
 def markerPrefix : Name := `_raw_lvl
@@ -161,83 +179,207 @@ def markerLevel? : Expr → Option Nat
   | .fvar ⟨.num p k⟩ => if p == markerPrefix then some k else none
   | _ => none
 
-/-- The innermost (highest) binder level mentioned by `e`, if any. -/
-def homeLevel? (e : Expr) : Option Nat := Id.run do
+/-- Memoized home levels and instantiated binder bodies, shared by both passes. Keys are
+pointers; `keep` keeps the keys alive. -/
+structure Memo where
+  homes : Std.HashMap USize (Option Nat) := {}
+  bodies : Std.HashMap (USize × Nat) Expr := {}
+  keep : Array Expr := #[]
+
+private def maxOpt : Option Nat → Option Nat → Option Nat
+  | some a, some b => some (max a b)
+  | a, none => a
+  | none, b => b
+
+/-- The highest level marker in `e` (its home), if any. -/
+partial def homeOf (e : Expr) : StateM Memo (Option Nat) := do
   if !e.hasFVar then return none
-  let mut r : Option Nat := none
-  for x in (Lean.collectFVars {} e).fvarIds do
-    if let some k := markerLevel? (.fvar x) then
-      r := some (max k (r.getD 0))
+  if let some h := (← get).homes[exprPtr e]? then return h
+  let h ← match e with
+    | .fvar _ => pure (markerLevel? e)
+    | .app f a => do pure (maxOpt (← homeOf f) (← homeOf a))
+    | .lam _ t b _ | .forallE _ t b _ => do pure (maxOpt (← homeOf t) (← homeOf b))
+    | .letE _ t v b _ => do pure (maxOpt (← homeOf t) (maxOpt (← homeOf v) (← homeOf b)))
+    | .mdata _ b | .proj _ _ b => homeOf b
+    | _ => pure none
+  modify fun m => { m with homes := m.homes.insert (exprPtr e) h, keep := m.keep.push e }
+  return h
+
+/-- The level of the binder `e` (a `fun`, `∀` or `let`). -/
+def levelOf (e : Expr) : StateM Memo Nat :=
+  return match ← homeOf e with | some k => k + 1 | none => 0
+
+/-- The body `b` of the binder `e`, instantiated with the marker of its level. -/
+def bodyOf (e b : Expr) : StateM Memo Expr := do
+  let key := (exprPtr b, ← levelOf e)
+  if let some r := (← get).bodies[key]? then return r
+  let r := b.instantiate1 (mkMarker key.2)
+  modify fun m => { m with bodies := m.bodies.insert key r, keep := m.keep.push b }
   return r
 
+/-- An occurrence of a term: closed terms are counted globally (`0`), open ones per binder
+instance, identified by the innermost binder (term) with the term's home level. -/
+abbrev OccKey := Expr × USize
+
 structure CountState where
-  counts : Std.HashMap Expr Nat := {}
+  counts : Std.HashMap OccKey Nat := {}
   /-- literal vectors per skeleton -/
   skeletons : Std.HashMap Expr (Std.HashSet (Array Nat)) := {}
+  memo : Memo := {}
 
-/-- Count occurrences of subterms (with binder bodies instantiated by level markers; `d` is the
-current level). Repeated subterms are only descended into once. Also records the literal
-skeletons of small subterms. -/
-partial def countOcc (e : Expr) (d : Nat) : StateM CountState Unit := do
-  if isAtomic e then return
-  let c := (← get).counts.getD e 0
-  modify fun s => { s with counts := s.counts.insert e (c+1) }
+def withMemoC (act : StateM Memo α) : StateM CountState α := do
+  let m ← modifyGet fun s => (s.memo, { s with memo := {} })
+  let (r, m) := act.run m
+  modify fun s => { s with memo := m }
+  return r
+
+/-- Count occurrences of subterms (with binder bodies instantiated by level markers). Repeated
+subterms are only descended into once (per binder instance, see `OccKey`). Also records the
+literal skeletons of small subterms. `ctx` maps each level to the innermost binder with that
+level. -/
+partial def countOcc (e : Expr) (litPatterns : Bool) (ctx : PersistentHashMap Nat USize := {}) :
+    StateM CountState Unit := do
+  if isUnshared e then return
+  let home ← withMemoC (homeOf e)
+  let key := (e, match home with | some k => ctx.findD k 0 | none => 0)
+  let c := (← get).counts.getD key 0
+  modify fun s => { s with counts := s.counts.insert key (c+1) }
   if c > 0 then return
-  if let some (sk, ls, nodes) := abstractLits e then
-    -- only for skeletons that mention no binder: open ones differ per binder level, so they
-    -- would rarely be reused, and their bodies could not use other patterns
-    if nodes ≥ 4 && (homeLevel? sk).isNone then
-      let vs := ((← get).skeletons.getD sk {}).insert ls
-      modify fun s => { s with skeletons := s.skeletons.insert sk vs }
+  -- only for terms that mention no binder: open ones differ per binder level, so they would
+  -- rarely be reused, and their bodies could not use other patterns
+  if litPatterns && home.isNone then
+    if let some (sk, ls, nodes) := abstractLits e then
+      if nodes ≥ 4 then
+        modify fun s => { s with skeletons := s.skeletons.alter sk fun
+          | some vs => some (vs.insert ls)
+          | none => some (({} : Std.HashSet (Array Nat)).insert ls) }
+  let go (e : Expr) := countOcc e litPatterns ctx
+  let goBody (b : Expr) := do
+    let body ← withMemoC (bodyOf e b)
+    countOcc body litPatterns (ctx.insert (← withMemoC (levelOf e)) (exprPtr e))
   match e with
-  | .app f a => countOcc f d; countOcc a d
-  | .lam _ t b _ | .forallE _ t b _ => countOcc t d; countOcc (b.instantiate1 (mkMarker d)) (d+1)
-  | .letE _ t v b _ =>
-    countOcc t d; countOcc v d; countOcc (b.instantiate1 (mkMarker d)) (d+1)
-  | .mdata _ e => countOcc e d
-  | .proj _ _ e => countOcc e d
+  | .app f a => go f; go a
+  | .lam _ t b _ | .forallE _ t b _ => go t; goBody b
+  | .letE _ t v b _ => go t; go v; goBody b
+  | .mdata _ e => go e
+  | .proj _ _ e => go e
   | _ => return
 
 /-! ## Printing -/
 
-/-- Output of one scope: the top level, or the body of the binder at some level. Meta-lets whose
-home is this scope are collected in `defOut` and printed before `out`. -/
+/-- Raw terms have no syntax for universe metavariables. -/
+def checkNoLevelMVars (e : Expr) : MetaM Unit := do
+  if e.hasLevelMVar then
+    throwError "raw delab: the term contains universe metavariables, which raw terms cannot \
+      express{indentExpr e}"
+
+/-- Output text, concatenated in constant time and rendered once at the end. -/
+inductive Doc where
+  | empty
+  | str (s : String)
+  | cat (a b : Doc)
+  deriving Inhabited
+
+instance : Append Doc := ⟨.cat⟩
+
+def Doc.render (d : Doc) : String := Id.run do
+  let mut out := ""
+  let mut todo := #[d]
+  while h : todo.size > 0 do
+    let d := todo.back
+    todo := todo.pop
+    match d with
+    | .empty => pure ()
+    | .str s => out := out ++ s
+    | .cat a b => todo := todo.push b |>.push a
+  return out
+
+/-- Output of one scope: the top level, or the body of a binder. Meta-lets whose home is this
+scope are collected in `defOut` and printed before `out`. If the scope's text starts with a
+binder keyword, it is kept apart in `leadKw`, so that the enclosing binder can group with it. -/
 structure Frame where
-  out : String := ""
-  defOut : String := ""
+  out : Doc := .empty
+  defOut : Doc := .empty
+  leadKw : Option String := none
   defs : Std.HashMap Expr String := {}
   deriving Inhabited
 
+def Frame.text (f : Frame) : Doc :=
+  f.defOut ++ (match f.leadKw with | some kw => .str kw | none => .empty) ++ f.out
+
 structure PState where
-  /-- `frames[0]` is the top level, `frames[k+1]` the body of the binder at level `k` -/
+  /-- `frames[0]` is the top level, `frames[p+1]` the body of the binder at position `p` -/
   frames : Array Frame := #[{}]
-  /-- printed names of the binders, by level -/
+  /-- printed names of the binders, by position -/
   names : Array String := #[]
-  /-- names currently in use (binder stack and local context) -/
-  used : Std.HashMap String Nat := {}
-  counts : Std.HashMap Expr Nat := {}
+  /-- level ↦ positions of the binders with that level, innermost first -/
+  levelPos : Std.HashMap Nat (List Nat) := {}
+  /-- by position: the binder (see `OccKey`) -/
+  binders : Array USize := #[]
+  /-- names currently in scope (binders and local context) -/
+  used : Std.HashSet String := {}
+  /-- per base name, the next new suffix, and the suffixes of names that left scope -/
+  nameNext : Std.HashMap String Nat := {}
+  nameFree : Std.HashMap String (List Nat) := {}
+  /-- by position: the base name and suffix of the binder's name, if it has one -/
+  nameSuffix : Array (Option (String × Nat)) := #[]
+  counts : Std.HashMap OccKey Nat := {}
   defNames : Std.HashSet String := {}
+  defNext : Std.HashMap String Nat := {}
   patterns : Std.HashMap Expr LitPattern := {}
-  /-- total output size so far (approximately), for `maxBytes` -/
+  memo : Memo := {}
+  /-- total output size so far, for `maxBytes` -/
   size : Nat := 0
   /-- abort when the output exceeds this many bytes (0: unlimited) -/
   maxBytes : Nat := 0
 
 abbrev PM := StateT PState MetaM
 
-/-- Append `s` to the current frame. Text that was already emitted once and is only moved
-(captured binder types, popped frames) is not `counted` again towards `maxBytes`. -/
-def emit (s : String) (counted := true) : PM Unit := do
-  modify fun st =>
-    let fs := st.frames
-    let i := fs.size - 1
-    let f := fs[i]!
-    let fs := fs.set! i {}
-    { st with frames := fs.set! i { f with out := f.out ++ s },
-              size := if counted then st.size + s.utf8ByteSize else st.size }
+def withMemo (act : StateM Memo α) : PM α := do
+  let m ← modifyGet fun s => (s.memo, { s with memo := {} })
+  let (r, m) := act.run m
+  modify fun s => { s with memo := m }
+  return r
+
+/-- Apply `f` to the current frame, in place. -/
+@[inline] def modifyTop (f : Frame → Frame) : PM Unit :=
+  modify fun st => { st with frames := st.frames.modify (st.frames.size - 1) f }
+
+def checkSize : PM Unit := do
   let st ← get
   if st.maxBytes != 0 && st.size > st.maxBytes then
     throwError "raw delab: output exceeds {st.maxBytes} bytes"
+
+/-- Append new text to the current frame. -/
+def emit (s : String) : PM Unit := do
+  modifyTop fun f => { f with out := f.out ++ .str s }
+  modify fun st => { st with size := st.size + s.utf8ByteSize }
+  checkSize
+
+/-- Append already emitted text (moved, so not counted again). -/
+def emitDoc (d : Doc) : PM Unit :=
+  modifyTop fun f => { f with out := f.out ++ d }
+
+/-- Emit a binder keyword; at the start of a scope, it is kept apart (see `Frame`). -/
+def emitLeadKw (kw : String) : PM Unit := do
+  let f := (← get).frames.back!
+  if f.leadKw.isNone && f.out matches .empty then
+    modifyTop ({ · with leadKw := some kw })
+    modify fun st => { st with size := st.size + kw.utf8ByteSize }
+  else
+    emit kw
+
+/-- Run `act` and return the text it emits into the current frame (instead of emitting it).
+Meta-lets it defines still go to their home frames. -/
+def capture (act : PM Unit) : PM Doc := do
+  let f := (← get).frames.back!
+  let (savedOut, savedKw) := (f.out, f.leadKw)
+  modifyTop ({ · with out := .empty, leadKw := none })
+  act
+  let f := (← get).frames.back!
+  let text := (match f.leadKw with | some kw => Doc.str kw | none => .empty) ++ f.out
+  modifyTop ({ · with out := savedOut, leadKw := savedKw })
+  return text
 
 def baseName (n : Name) : String :=
   let n := n.eraseMacroScopes
@@ -245,41 +387,53 @@ def baseName (n : Name) : String :=
   | .str _ s => if isIdent s && !keywords.contains s then s else "x"
   | _ => "x"
 
-/-- Push a binder name (made unique), returning the level marker of the new binder. -/
-def pushName (n : Name) : PM (String × Expr) := do
+/-- A name for a binder with base name `n` that is not in scope, with its base and suffix.
+Suffixes of names that left scope are reused, most recent first. -/
+def freshName (n : Name) : PM (String × Option (String × Nat)) := do
   let base := baseName n
-  let st ← get
-  let mut cand := base
-  let mut i := 1
-  while st.used.contains cand do
-    cand := base ++ "_" ++ toString i
-    i := i + 1
-  modify fun st => { st with names := st.names.push cand, used := st.used.insert cand 1 }
-  return (cand, mkMarker st.names.size)
+  let used := (← get).used
+  if !used.contains base then return (base, none)
+  let mut free := (← get).nameFree.getD base []
+  let mut i := 0
+  repeat
+    match free with
+    | j :: rest =>
+      free := rest
+      if !used.contains (base ++ "_" ++ toString j) then i := j; break
+    | [] =>
+      i := (← get).nameNext.getD base 1
+      while used.contains (base ++ "_" ++ toString i) do i := i + 1
+      modify fun st => { st with nameNext := st.nameNext.insert base (i + 1) }
+      break
+  modify fun st => { st with nameFree := st.nameFree.insert base free }
+  return (base ++ "_" ++ toString i, some (base, i))
 
-def popName : PM Unit := modify fun st =>
-  { st with used := st.used.erase st.names.back!, names := st.names.pop }
+/-- Enter the binder named `nm` with level `lvl`: its name comes into scope, and a frame for its
+body is pushed. -/
+def pushBinder (nm : String × Option (String × Nat)) (lvl : Nat) (binder : Expr) : PM Unit :=
+  modify fun st => { st with
+    levelPos := st.levelPos.alter lvl fun ps => some (st.names.size :: ps.getD [])
+    binders := st.binders.push (exprPtr binder)
+    names := st.names.push nm.1
+    nameSuffix := st.nameSuffix.push nm.2
+    used := st.used.insert nm.1
+    frames := st.frames.push {} }
 
-def pushFrame : PM Unit := modify fun st => { st with frames := st.frames.push {} }
-
-/-- Pop the current frame, returning its text (meta-lets first). -/
-def popFrame : PM String := do
-  let st ← get
-  let f := st.frames.back!
-  set { st with frames := st.frames.pop }
-  return f.defOut ++ f.out
-
-/-- Run `act` and return the text it emits into the current frame (instead of emitting it).
-Meta-lets it defines still go to their home frames. -/
-def capture (act : PM Unit) : PM String := do
-  let saved := (← get).frames.back!.out
-  modify fun st => { st with frames := st.frames.modify (st.frames.size - 1) ({ · with out := "" }) }
-  act
-  let st ← get
-  let i := st.frames.size - 1
-  let text := st.frames[i]!.out
-  set { st with frames := st.frames.modify i ({ · with out := saved }) }
-  return text
+/-- Leave the binder with level `lvl`, returning the frame of its body. -/
+def popBinder (lvl : Nat) : PM Frame := do
+  let f := (← get).frames.back!
+  modify fun st =>
+    { st with
+      levelPos := st.levelPos.alter lvl fun | some (_ :: ps) => some ps | _ => none
+      used := st.used.erase st.names.back!
+      names := st.names.pop
+      nameFree := match st.nameSuffix.back! with
+        | some (base, i) => st.nameFree.alter base fun is => some (i :: is.getD [])
+        | none => st.nameFree
+      nameSuffix := st.nameSuffix.pop
+      binders := st.binders.pop
+      frames := st.frames.pop }
+  return f
 
 def shareBase (e : Expr) : String :=
   match e.getAppFn with
@@ -290,34 +444,47 @@ def shareBase (e : Expr) : String :=
 
 def shareName (e : Expr) (base? : Option String := none) : PM String := do
   let base := base?.getD (shareBase e)
-  let st ← get
   let mut cand := base
-  let mut i := 1
-  while st.defNames.contains cand do
+  if (← get).defNames.contains base then
+    let mut i := (← get).defNext.getD base 1
+    while (← get).defNames.contains (base ++ "_" ++ toString i) do i := i + 1
     cand := base ++ "_" ++ toString i
-    i := i + 1
+    modify fun st => { st with defNext := st.defNext.insert base (i + 1) }
   modify fun st => { st with defNames := st.defNames.insert cand }
   return cand
 
+/-- The current binder instance of level `k` (see `OccKey`). -/
+def instanceOf (k : Nat) : PM USize := do
+  let st ← get
+  let some (p :: _) := st.levelPos[k]? | throwError "raw delab: unbound level {k}"
+  return st.binders[p]!
+
 def isShared (e : Expr) : PM Bool := do
-  if isAtomic e || e.hasLooseBVars then return false
-  return (← get).counts.getD e 0 ≥ 2
+  if isUnshared e || e.hasLooseBVars then return false
+  let inst ← match ← withMemo (homeOf e) with
+    | none => pure 0
+    | some k => instanceOf k
+  return (← get).counts.getD (e, inst) 0 ≥ 2
 
-mutual
+/-- The index of the frame of the scope where a meta-let for `e` is placed: the body of the
+innermost binder with the level of `e`'s home. -/
+def homeFrame (e : Expr) : PM Nat := do
+  match ← withMemo (homeOf e) with
+  | none => return 0
+  | some k =>
+    let some (p :: _) := (← get).levelPos[k]? | throwError "raw delab: unbound level {k}"
+    return p + 1
 
-partial def pr (e : Expr) : PM Unit := do
-  if (← isShared e) then emit ("$" ++ (← defOf e)) else
-  if !(← get).patterns.isEmpty && !isAtomic e && !e.hasLooseBVars then
-    if let some (sk, ls, _) := abstractLits e then
-      if let some pat := (← get).patterns[sk]? then
-        if let some args := patArgs pat ls then
-          let fn := (List.range pat.nparams).foldr (init := fillLits sk pat.pos pat.nparams)
-            fun _ b => .lam `n (.const ``Nat []) b .default
-          emit ("($" ++ (← defOf fn (base? := shareBase e)))
-          for a in args do emit (" " ++ toString a)
-          emit ")"
-          return
-  prCore e
+/-- If `e` is printed through a literal pattern: the pattern's function and the literal
+arguments. -/
+def patternUse? (e : Expr) : PM (Option (Expr × Array Nat)) := do
+  if (← get).patterns.isEmpty || isAtomic e || e.hasLooseBVars then return none
+  let some (sk, ls, _) := abstractLits e | return none
+  let some pat := (← get).patterns[sk]? | return none
+  let some args := patArgs pat ls | return none
+  let fn := (List.range pat.nparams).foldr (init := fillLits sk pat.pos pat.nparams)
+    fun _ b => .lam `n (.const ``Nat []) b .default
+  return some (fn, args)
 where
   /-- the parameter values for literals `ls`, if they fit the pattern -/
   patArgs (pat : LitPattern) (ls : Array Nat) : Option (Array Nat) := Id.run do
@@ -330,27 +497,52 @@ where
         | none => args := args.set! p (some ls[i]!)
     return args.mapM id
 
+/-- Is `e` printed as an application `(f a₁ … aₙ)` by `prCore`? -/
+def isPlainApp (e : Expr) : PM Bool := do
+  return e.isApp && !e.getAppFn.isMVar && !(← isShared e) && (← patternUse? e).isNone
+
+/-- Is `e` the start of a chain of at least `n` applications, each in the last argument of the
+previous one? -/
+def isAppChain (e : Expr) (n : Nat) : PM Bool := do
+  let mut e := e
+  for _ in [0:n] do
+    unless ← isPlainApp e do return false
+    e := e.appArg!
+  return true
+
+/-- Split the application `e` into a head and arguments: the head is the longest shared proper
+prefix of the spine, so that it is printed as a meta-let. -/
+def splitApp (e : Expr) : PM (Expr × Array Expr) := do
+  let mut f := e.appFn!
+  let mut nargs := 1
+  while f.isApp && !(← isShared f) do
+    f := f.appFn!
+    nargs := nargs + 1
+  return (f, e.getBoundedAppArgs nargs)
+
+mutual
+
+partial def pr (e : Expr) : PM Unit := do
+  if (← isShared e) then emit ("$" ++ (← defOf e)) else
+  if let some (fn, args) ← patternUse? e then
+    emit ("($" ++ (← defOf fn (base? := shareBase e)))
+    for a in args do emit (" " ++ toString a)
+    emit ")"
+    return
+  prCore e
+
 /-- Return the meta-let name for the shared term `e`, emitting its definition in its home scope
 if needed. -/
 partial def defOf (e : Expr) (base? : Option String := none) : PM String := do
-  let fi := match homeLevel? e with | some k => k + 1 | none => 0
+  let fi ← homeFrame e
   if let some n := (← get).frames[fi]!.defs[e]? then return n
   let name ← shareName e base?
-  -- print the definition at its home: only the binders up to `fi` are visible
-  let saved ← get
+  let text ← capture (prCore e)
+  let defText := Doc.str ("raw_let $" ++ name ++ " := ") ++ text ++ .str ";\n"
   modify fun st => { st with
-    frames := (st.frames.extract 0 fi).push { (st.frames[fi]!) with out := "" }
-    names := st.names.extract 0 fi }
-  prCore e
-  let st ← get
-  let home := st.frames[fi]!
-  let defText := "let $" ++ name ++ " := " ++ home.out ++ ";\n"
-  let savedOut := saved.frames[fi]!.out
-  let home : Frame :=
-    { out := savedOut, defOut := home.defOut ++ defText, defs := home.defs.insert e name }
-  set { st with
-    frames := ((st.frames.extract 0 fi).push home) ++ saved.frames.extract (fi+1) saved.frames.size
-    names := saved.names }
+    size := st.size + name.utf8ByteSize + 14
+    frames := st.frames.modify fi fun home =>
+      { home with defOut := home.defOut ++ defText, defs := home.defs.insert e name } }
   return name
 
 /-- Arguments that are binders are parenthesized for readability (`(t)` is just `t`). -/
@@ -360,44 +552,42 @@ partial def prArg (e : Expr) : PM Unit := do
     if (← isShared e) then pr e else emit "("; pr e; emit ")"
   | _ => pr e
 
-/-- Print a `fun`/`∀`. Consecutive binders are grouped unless a meta-let has to be placed
-between them. -/
-partial def prBinder (isLam : Bool) (n : Name) (t b : Expr) (bi : BinderInfo) : PM Unit := do
+/-- Print the binder `e` (a `fun`/`∀`). Consecutive binders are grouped unless a meta-let has to
+be placed between them. -/
+partial def prBinder (e : Expr) (isLam : Bool) (n : Name) (t b : Expr) (bi : BinderInfo) :
+    PM Unit := do
   let (o, c) := match bi with
     | .default => ("(", ")") | .implicit => ("{", "}")
     | .instImplicit => ("[", "]") | .strictImplicit => ("⦃", "⦄")
   let kw := if isLam then "fun " else "∀ "
-  emit kw
+  emitLeadKw kw
   emit o
-  -- the type is printed before the name is pushed
-  let tyStr ← capture (pr t)
-  let (nm, x) ← pushName n
-  emit (nm ++ " : "); emit tyStr (counted := false); emit c
-  let body := b.instantiate1 x
-  pushFrame
+  -- the type is printed before the binder's name comes into scope
+  let ty ← capture (pr t)
+  let nm ← freshName n
+  emit (nm.1 ++ " : "); emitDoc ty; emit c
+  let lvl ← withMemo (levelOf e)
+  let body ← withMemo (bodyOf e b)
+  pushBinder nm lvl e
+  let bodyShared ← isShared body
   pr body
-  let st ← get
-  let f := st.frames.back!
-  set { st with frames := st.frames.pop }
-  popName
+  let f ← popBinder lvl
   -- group with a directly following binder of the same kind if no meta-let sits in between
-  let sameKind := match isLam, b with
-    | true, .lam .. | false, .forallE .. => true
-    | _, _ => false
-  if f.defOut.isEmpty && sameKind && f.out.startsWith kw && !(← isShared body) then
+  if f.defOut matches .empty && f.leadKw == some kw && !bodyShared then
     emit " "
-    emit (f.out.drop kw.length).toString (counted := false)
+    emitDoc f.out
   else
     emit (if isLam then " => " else ", ")
-    emit (f.defOut ++ f.out) (counted := false)
+    emitDoc f.text
 
 partial def prCore (e : Expr) : PM Unit := do
   match e with
   | .bvar i => emit ("#" ++ toString i)
   | .fvar fid =>
     if let some k := markerLevel? e then
-      let names := (← get).names
-      if h : k < names.size then emit names[k] else throwError "raw delab: unbound level {k}"
+      let st ← get
+      let some (p :: _) := st.levelPos[k]? | throwError "raw delab: unbound level {k}"
+      emit st.names[p]!
     else
       let some decl := (← getLCtx).find? fid | throwError "raw delab: unknown free variable"
       emit (localToRaw decl.userName)
@@ -420,34 +610,43 @@ partial def prCore (e : Expr) : PM Unit := do
     pr e
   | .app .. =>
     if e.getAppFn.isMVar then return ← prHole e
-    -- find the longest shared proper prefix of the application spine
-    let mut f := e.appFn!
-    let mut nargs := 1
-    while f.isApp && !(← isShared f) do
-      f := f.appFn!
-      nargs := nargs + 1
-    let args := e.getBoundedAppArgs nargs
     emit "("
-    -- a shared `fun` in head position would be beta-reduced by the parser
-    if f.isLambda then emit "("; prCore f; emit ")" else pr f
-    for a in args do
-      emit " "
-      prArg a
+    -- A long chain of applications in the last argument is printed as
+    -- `(f a <| g b <| h c <| …)` rather than `(f a (g b (h c …)))`.
+    let mut e := e
+    let mut chain := false
+    repeat
+      let (f, args) ← splitApp e
+      -- a shared `fun` in head position would be beta-reduced by the parser
+      if f.isLambda then emit "("; prCore f; emit ")" else pr f
+      for a in args.pop do
+        emit " "
+        prArg a
+      let last := args.back!
+      if ← (if chain then isPlainApp last else isAppChain last 4) then
+        emit " <| "
+        chain := true
+        e := last
+      else
+        emit " "
+        prArg last
+        break
     emit ")"
-  | .lam n t b bi => prBinder true n t b bi
-  | .forallE n t b bi => prBinder false n t b bi
+  | .lam n t b bi => prBinder e true n t b bi
+  | .forallE n t b bi => prBinder e false n t b bi
   | .letE n t v b nondep =>
     emit (if nondep then "have " else "let ")
-    let tStr ← capture (pr t)
-    let vStr ← capture (pr v)
-    let (nm, x) ← pushName n
-    emit (nm ++ " : "); emit tStr (counted := false)
-    emit " := "; emit vStr (counted := false); emit "; "
-    pushFrame
-    pr (b.instantiate1 x)
-    let bStr ← popFrame
-    popName
-    emit bStr (counted := false)
+    let tDoc ← capture (pr t)
+    let vDoc ← capture (pr v)
+    let nm ← freshName n
+    emit (nm.1 ++ " : "); emitDoc tDoc
+    emit " := "; emitDoc vDoc; emit "; "
+    let lvl ← withMemo (levelOf e)
+    let body ← withMemo (bodyOf e b)
+    pushBinder nm lvl e
+    pr body
+    let f ← popBinder lvl
+    emitDoc f.text
 
 /-- Print an unassigned metavariable `?m`, or `?m a₁ … aₙ` as built by `elimMVarDeps` under
 binders, as a typed hole. A delayed-assigned `?m` is named after its pending goal. -/
@@ -458,6 +657,15 @@ partial def prHole (e : Expr) : PM Unit := do
     | none => m
   let userName := (← goal.getDecl).userName
   let ty ← instantiateForall (← instantiateMVars (← m.getDecl).type) e.getAppArgs
+  checkNoLevelMVars ty
+  -- the type is a new term, not seen by the counting pass: count it now
+  let mut ctx : PersistentHashMap Nat USize := {}
+  for (k, _) in (← get).levelPos do
+    ctx := ctx.insert k (← instanceOf k)
+  let (counts, memo) ← modifyGet fun st =>
+    ((st.counts, st.memo), { st with counts := {}, memo := {} })
+  let ((), cs) := (countOcc ty false ctx).run { counts, memo := { memo with keep := memo.keep.push ty } }
+  modify fun st => { st with counts := cs.counts, memo := cs.memo }
   let nm := if userName.isAnonymous || userName.hasMacroScopes then "_" else localToRaw userName
   emit ("(?" ++ nm ++ " : ")
   pr ty
@@ -468,59 +676,80 @@ end
 /-- Replace the constants that are in the current environment but not in `oldEnv` (e.g.
 matchers and abstracted proofs created while elaborating a term) by their values, so that the
 term only mentions constants that exist independently of that elaboration. Applications of
-such constants are beta-reduced. -/
+such constants are beta-reduced. Each shared subterm is visited once. -/
 partial def inlineNewConsts (oldEnv : Environment) (e : Expr) : CoreM Expr := do
-  let cache ← IO.mkRef ({} : Std.HashMap Expr Expr)
-  go cache e
+  let env ← getEnv
+  let isNew (n : Name) := !oldEnv.contains n && env.contains n
+  -- `values`: the value of each new constant (with universe levels) before and after
+  -- inlining, `liftCache`: see `instantiateRevMemo`; `visited`: results by input pointer (inputs
+  -- are subterms of `e` or of the values in `values`, which are kept alive for this reason)
+  let (r, _) ← (go isNew e).run ({}, {}, {})
+  return r
 where
-  go (cache : IO.Ref (Std.HashMap Expr Expr)) (e : Expr) : CoreM Expr := do
-    let env ← getEnv
-    let isNew (n : Name) := !oldEnv.contains n && env.contains n
-    if (e.find? fun | .const n _ => isNew n | _ => false).isNone then return e
-    -- `pre`, so that the head constant is not replaced before its application is seen
-    Core.transform e (pre := fun e => do
-      let c@(.const n ls) := e.getAppFn | return .continue
-      unless isNew n do return .continue
-      let v ← match (← cache.get)[c]? with
-        | some v => pure v
-        | none =>
-          let ci ← getConstInfo n
-          let some v := ci.value? (allowOpaque := true)
-            | throwError "raw delab: cannot inline auxiliary declaration `{n}`"
-          let v ← go cache (v.instantiateLevelParams ci.levelParams ls)
-          cache.modify (·.insert c v)
-          pure v
-      return .done (betaArgs v (← e.getAppArgs.mapM (go cache))))
-  /-- `v a₁ … aₙ`, beta-reducing where an argument lands in head position. -/
-  betaArgs (v : Expr) (args : Array Expr) : Expr := Id.run do
+  go (isNew : Name → Bool) (e : Expr) :
+      StateT (Std.HashMap Expr (Expr × Expr) × LiftCache × Std.HashMap USize Expr) CoreM Expr := do
+    if let some r := (← get).2.2[exprPtr e]? then return r
+    let r ← match e with
+      | .app f a => do
+        if let .const n ls := e.getAppFn then
+          if isNew n then
+            let v ← value isNew n ls
+            let args ← e.getAppArgs.mapM (go isNew)
+            let (body, k) := stripLams v args.size
+            let r ← withLift (instantiateRevMemo body (args.extract 0 k) (betaHead := true))
+            pure (mkAppN r (args.extract k args.size))
+          else pure (e.updateApp! (← go isNew f) (← go isNew a))
+        else pure (e.updateApp! (← go isNew f) (← go isNew a))
+      | .const n ls => if isNew n then value isNew n ls else pure e
+      | .lam _ t b _ => do pure (e.updateLambdaE! (← go isNew t) (← go isNew b))
+      | .forallE _ t b _ => do pure (e.updateForallE! (← go isNew t) (← go isNew b))
+      | .letE _ t v b _ => do pure (e.updateLetE! (← go isNew t) (← go isNew v) (← go isNew b))
+      | .mdata _ b => do pure (e.updateMData! (← go isNew b))
+      | .proj _ _ b => do pure (e.updateProj! (← go isNew b))
+      | _ => pure e
+    modify fun (vs, lc, m) => (vs, lc, m.insert (exprPtr e) r)
+    return r
+  /-- The inlined value of the new constant `n` at levels `ls`. -/
+  value (isNew : Name → Bool) (n : Name) (ls : List Level) :
+      StateT (Std.HashMap Expr (Expr × Expr) × LiftCache × Std.HashMap USize Expr) CoreM Expr := do
+    let c := mkConst n ls
+    if let some (_, v) := (← get).1[c]? then return v
+    let ci ← getConstInfo n
+    let some v := ci.value? (allowOpaque := true)
+      | throwError "raw delab: cannot inline auxiliary declaration `{n}`"
+    let v₀ := v.instantiateLevelParams ci.levelParams ls
+    let v ← go isNew v₀
+    modify fun (vs, lc, m) => (vs.insert c (v₀, v), lc, m)
+    return v
+  /-- The body of `v` below its leading `fun`s, at most `n` of them, and their number. -/
+  stripLams (v : Expr) (n : Nat) : Expr × Nat := Id.run do
     let mut b := v
     let mut k := 0
-    while k < args.size do
+    while k < n do
       let .lam _ _ b' _ := b | break
       b := b'
       k := k + 1
-    return mkAppN (b.instantiateBetaRevRange 0 k args) (args.extract k args.size)
-
-/-- Remove all `mdata` nodes (raw syntax has no metadata). -/
-partial def stripMData (e : Expr) : Expr :=
-  e.replace fun
-    | .mdata _ b => some (stripMData b)
-    | _ => none
+    return (b, k)
+  withLift {α} (act : StateM LiftCache α) :
+      StateT (Std.HashMap Expr (Expr × Expr) × LiftCache × Std.HashMap USize Expr) CoreM α := do
+    let lc ← modifyGet fun (vs, lc, m) => (lc, (vs, {}, m))
+    let (r, lc) := act.run lc
+    modify fun (vs, _, m) => (vs, lc, m)
+    return r
 
 /-- Print `e` in raw syntax. With `share := true`, repeated subterms become meta-lets, placed
 after the innermost binder they mention. -/
 def exprToRaw (e : Expr) (share := true) (maxBytes := 0) (litPatterns := true) : MetaM String := do
+  checkNoLevelMVars e
   let e := stripMData e
-  let cs := if share then (countOcc e 0 |>.run {}).2 else {}
-  let counts := cs.counts
+  let cs := if share then (countOcc e litPatterns |>.run {}).2 else {}
   let mut patterns := {}
   for (sk, vs) in cs.skeletons do
-    if litPatterns && vs.size ≥ 2 then patterns := patterns.insert sk (mkLitPattern vs.toArray)
-  let mut used : Std.HashMap String Nat := {}
+    if vs.size ≥ 2 then patterns := patterns.insert sk (mkLitPattern vs.toArray)
+  let mut used : Std.HashSet String := {}
   for decl in (← getLCtx) do
-    used := used.insert (localToRaw decl.userName) 1
-  let ((), st) ← (pr e).run { counts, used, maxBytes, patterns }
-  let f := st.frames[0]!
-  return f.defOut ++ f.out
+    used := used.insert (localToRaw decl.userName)
+  let ((), st) ← (pr e).run { counts := cs.counts, memo := cs.memo, used, maxBytes, patterns }
+  return st.frames[0]!.text.render
 
-end RawLean.Delab
+end Lean.Elab.RawTerm.Delab

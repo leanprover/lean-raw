@@ -16,13 +16,15 @@ naming the declarations to export. For each file we
 import argparse, os, re, subprocess, sys, json
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEAN = os.path.expanduser("~/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
+LEAN = os.path.expanduser("~/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean")
 PERF = "/run/current-system/sw/bin/perf"
 
 def lean_env():
     lp = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"], cwd=HERE, text=True).strip()
     libdir = os.path.join(HERE, "..", ".lake", "build", "lib", "lean")
-    dynlibs = [f"--load-dynlib={os.path.join(libdir, f)}" for f in sorted(os.listdir(libdir)) if f.endswith(".so")]
+    # in dependency order, so that each library's symbols are defined when it is loaded
+    dynlibs = [f"--load-dynlib={os.path.join(libdir, f'RawLean_RawLean_{m}.so')}"
+               for m in ["Subst", "Parser", "Delab", "Elab", "RawRefine", "Sym"]]
     return dict(os.environ, LEAN_PATH=lp), dynlibs
 
 ENV, DYNLIBS = lean_env()
