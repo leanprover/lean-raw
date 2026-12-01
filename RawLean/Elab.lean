@@ -84,15 +84,43 @@ syntax (name := rawMeta) "raw_meta " "$" ident " := " rawTerm : command
       throwError "raw_meta: value must be closed"
     modifyEnv fun env => rawMetaExt.modifyState env (·.insert n e)
 
-/-- `#show_raw t` elaborates `t` as a normal term and shows it in raw syntax. -/
-syntax (name := showRaw) "#show_raw " term : command
+/-- Print `e` as a raw block. Constants created since `oldEnv` (matchers, abstracted proofs, …)
+are inlined, since the raw block replaces the code that created them. -/
+def toRawBlock (oldEnv : Environment) (e : Expr) : MetaM String := do
+  let e ← Delab.inlineNewConsts oldEnv (← instantiateMVars e).headBeta
+  return "raw⟦ " ++ (← Delab.exprToRaw e) ++ " ⟧"
 
-@[command_elab showRaw] def elabShowRaw : Command.CommandElab := fun stx =>
-  Command.liftTermElabM do
-    let e ← Term.elabTerm stx[1] none
-    Term.synthesizeSyntheticMVarsNoPostponing
-    let e ← instantiateMVars e
-    logInfo (← Delab.exprToRaw e)
+/-- `show_raw_term e` elaborates `e` and suggests replacing it by the result in raw syntax. -/
+syntax (name := showRawTerm) "show_raw_term " term : term
+
+/-- Implementation of the `show_raw_term` term elaborator. -/
+syntax (name := showRawTermImpl) "show_raw_term_elab " term : term
+
+macro_rules (kind := showRawTerm)
+  | `(show_raw_term%$tk $t) => `(no_implicit_lambda% (show_raw_term_elab%$tk $t))
+
+@[term_elab showRawTermImpl] def elabShowRawTerm : TermElab := fun stx ty => do
+  let oldEnv ← getEnv
+  -- the annotation from `no_implicit_lambda%` is meant for this node, not for `stx[1]`
+  let ty := ty.map fun ty => (annotation? `noImplicitLambda ty).getD ty
+  let e ← elabTermEnsuringType stx[1] ty
+  synthesizeSyntheticMVarsNoPostponing
+  Meta.Tactic.TryThis.addSuggestion stx[0] (← toRawBlock oldEnv e) (origSpan? := ← getRef)
+  return e
+
+/-- `show_raw_term tac` runs `tac` and suggests replacing it by `exact raw⟦ … ⟧` (or
+`refine raw⟦ … ⟧`, with the remaining goals as typed holes). -/
+syntax (name := showRawTermTac) "show_raw_term " tacticSeq : tactic
+
+@[tactic showRawTermTac] def evalShowRawTerm : Tactic.Tactic := fun stx =>
+  Tactic.withMainContext do
+    let g ← Tactic.getMainGoal
+    let oldEnv ← getEnv
+    Tactic.evalTactic stx[1]
+    let e ← instantiateMVars (mkMVar g)
+    let tac := if e.hasExprMVar then "refine" else "exact"
+    Meta.Tactic.TryThis.addSuggestion stx[0] (tac ++ " " ++ (← toRawBlock oldEnv e))
+      (origSpan? := stx)
 
 /-- `#show_raw_decl c` shows the type and value of constant `c` in raw syntax. -/
 syntax (name := showRawDecl) "#show_raw_decl " ident : command

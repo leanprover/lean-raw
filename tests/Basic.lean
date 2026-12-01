@@ -65,7 +65,7 @@ theorem t13 : ∀ n : Nat, n + 0 = n := by
   case h => rfl
 
 -- delaboration
-#show_raw fun (x y : Nat) => x + y * 2 + y * 2
+example : Nat → Nat → Nat := show_raw_term fun x y => x + y * 2 + y * 2
 #show_raw_decl Nat.add_comm
 #raw_roundtrip Nat.add_comm List.map List.foldl Nat.rec t9 t10 t11
 

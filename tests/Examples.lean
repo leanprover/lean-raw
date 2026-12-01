@@ -56,8 +56,8 @@ theorem vc : ∀ a b : Nat, a + b = b + a ∧ (a ≤ a + b) := by
 -- 7. Holes solved by a tactic right away: `?(tac)`.
 theorem t : ∀ n : Nat, n + 0 = n := raw⟦ fun n : @Nat => (?(simp) : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
 
--- 8. Getting raw syntax for an existing term.
-#show_raw fun (x : Rat) => x * x + 3 / 4
+-- 8. Getting raw syntax for a term (as a "Try this" suggestion).
+example : Rat → Rat := show_raw_term fun x => x * x + 3 / 4
 
 -- 9. Meta-lets under binders: operations and numerals in an abstract ring. The meta-lets
 -- mention the bound `R` (and `?[]` finds instances via the local `[CommRing R]`).

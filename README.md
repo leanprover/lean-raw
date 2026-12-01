@@ -83,8 +83,13 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
   they are created, once per binder rather than once per hole, so the holes' local contexts
   satisfy the `SymM` invariants (checked under `set_option sym.debug true`).
 * `raw_meta $m := raw⟦ … ⟧` — file-level meta-let.
-* `#show_raw t`, `#show_raw_decl c` — delaborate into raw syntax (`RawLean/Delab.lean`). Closed
-  subterms that occur more than once become meta-lets.
+* `show_raw_term t` (term) and `show_raw_term tac` (tactic) — like `show_term`: suggest
+  `raw⟦ … ⟧`, resp. `exact raw⟦ … ⟧` or `refine raw⟦ … ⟧` with the remaining goals as typed holes.
+  Auxiliary declarations created while elaborating `t` or running `tac` (matchers, proofs
+  abstracted by `omega` or `grind`) are inlined, since the suggestion replaces the code that
+  created them.
+* `#show_raw_decl c` — the type and value of the constant `c` in raw syntax.
+* Delaboration (`RawLean/Delab.lean`): closed subterms that occur more than once become meta-lets.
 * `#raw_roundtrip c…` — delaborate, parse, compare (`==`).
 
 ## Benchmarks
@@ -109,7 +114,7 @@ def poly : Rat → Rat → Rat := raw⟦
 -- Numerals: a meta-let with literal parameters
   let $q := fun n : @Nat => (@OfNat.ofNat.{0} @Rat n (@Rat.instOfNat n));
   … ($q 3) … ($q 42) …
--- (Mathlib's ℝ numerals need more literals: `($ofNat 865 864 863)`, see `#show_raw`)
+-- (Mathlib's ℝ numerals need more literals: `($ofNat 865 864 863)`, see `show_raw_term`)
 
 -- Meta-lets under binders, e.g. operations and numerals in an abstract ring
 def twice : {R : Type} → [Lean.Grind.CommRing R] → R → R := raw⟦
@@ -147,7 +152,7 @@ theorem t : ∀ n : Nat, n + 0 = n :=
   raw⟦ fun n : @Nat => (?(simp) : (@Eq.{1} @Nat (@Nat.add n 0) n)) ⟧
 
 -- Raw syntax of an existing term
-#show_raw fun (x : Rat) => x * x + 3 / 4
+example : Rat → Rat := show_raw_term fun x => x * x + 3 / 4
 ```
 
 ## Next steps

@@ -398,7 +398,7 @@ partial def prCore (e : Expr) : PM Unit := do
     else
       let some decl := (← getLCtx).find? fid | throwError "raw delab: unknown free variable"
       emit (localToRaw decl.userName)
-  | .mvar _ => throwError "raw delab: unexpected metavariable in{indentExpr e}"
+  | .mvar _ => prHole e
   | .sort l =>
     match l with
     | .zero => emit "Prop"
@@ -416,6 +416,7 @@ partial def prCore (e : Expr) : PM Unit := do
     emit ("proj @" ++ nameToRaw s ++ " " ++ toString i ++ " ")
     pr e
   | .app .. =>
+    if e.getAppFn.isMVar then return ← prHole e
     -- find the longest shared proper prefix of the application spine
     let mut f := e.appFn!
     let mut nargs := 1
@@ -444,7 +445,57 @@ partial def prCore (e : Expr) : PM Unit := do
     popName
     emit bStr
 
+/-- Print an unassigned metavariable `?m`, or `?m a₁ … aₙ` as built by `elimMVarDeps` under
+binders, as a typed hole. A delayed-assigned `?m` is named after its pending goal. -/
+partial def prHole (e : Expr) : PM Unit := do
+  let .mvar m := e.getAppFn | unreachable!
+  let goal := match (← getDelayedMVarAssignment? m) with
+    | some d => d.mvarIdPending
+    | none => m
+  let userName := (← goal.getDecl).userName
+  let ty ← instantiateForall (← instantiateMVars (← m.getDecl).type) e.getAppArgs
+  let nm := if userName.isAnonymous || userName.hasMacroScopes then "_" else localToRaw userName
+  emit ("(?" ++ nm ++ " : ")
+  pr ty
+  emit ")"
+
 end
+
+/-- Replace the constants that are in the current environment but not in `oldEnv` (e.g.
+matchers and abstracted proofs created while elaborating a term) by their values, so that the
+term only mentions constants that exist independently of that elaboration. Applications of
+such constants are beta-reduced. -/
+partial def inlineNewConsts (oldEnv : Environment) (e : Expr) : CoreM Expr := do
+  let cache ← IO.mkRef ({} : Std.HashMap Expr Expr)
+  go cache e
+where
+  go (cache : IO.Ref (Std.HashMap Expr Expr)) (e : Expr) : CoreM Expr := do
+    let env ← getEnv
+    let isNew (n : Name) := !oldEnv.contains n && env.contains n
+    if (e.find? fun | .const n _ => isNew n | _ => false).isNone then return e
+    -- `pre`, so that the head constant is not replaced before its application is seen
+    Core.transform e (pre := fun e => do
+      let c@(.const n ls) := e.getAppFn | return .continue
+      unless isNew n do return .continue
+      let v ← match (← cache.get)[c]? with
+        | some v => pure v
+        | none =>
+          let ci ← getConstInfo n
+          let some v := ci.value? (allowOpaque := true)
+            | throwError "raw delab: cannot inline auxiliary declaration `{n}`"
+          let v ← go cache (v.instantiateLevelParams ci.levelParams ls)
+          cache.modify (·.insert c v)
+          pure v
+      return .done (betaArgs v (← e.getAppArgs.mapM (go cache))))
+  /-- `v a₁ … aₙ`, beta-reducing where an argument lands in head position. -/
+  betaArgs (v : Expr) (args : Array Expr) : Expr := Id.run do
+    let mut b := v
+    let mut k := 0
+    while k < args.size do
+      let .lam _ _ b' _ := b | break
+      b := b'
+      k := k + 1
+    return mkAppN (b.instantiateBetaRevRange 0 k args) (args.extract k args.size)
 
 /-- Remove all `mdata` nodes (raw syntax has no metadata). -/
 partial def stripMData (e : Expr) : Expr :=
