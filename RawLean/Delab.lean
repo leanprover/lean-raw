@@ -225,13 +225,16 @@ structure PState where
 
 abbrev PM := StateT PState MetaM
 
-def emit (s : String) : PM Unit := do
+/-- Append `s` to the current frame. Text that was already emitted once and is only moved
+(captured binder types, popped frames) is not `counted` again towards `maxBytes`. -/
+def emit (s : String) (counted := true) : PM Unit := do
   modify fun st =>
     let fs := st.frames
     let i := fs.size - 1
     let f := fs[i]!
     let fs := fs.set! i {}
-    { st with frames := fs.set! i { f with out := f.out ++ s }, size := st.size + s.utf8ByteSize }
+    { st with frames := fs.set! i { f with out := f.out ++ s },
+              size := if counted then st.size + s.utf8ByteSize else st.size }
   let st ← get
   if st.maxBytes != 0 && st.size > st.maxBytes then
     throwError "raw delab: output exceeds {st.maxBytes} bytes"
@@ -369,7 +372,7 @@ partial def prBinder (isLam : Bool) (n : Name) (t b : Expr) (bi : BinderInfo) : 
   -- the type is printed before the name is pushed
   let tyStr ← capture (pr t)
   let (nm, x) ← pushName n
-  emit (nm ++ " : " ++ tyStr ++ c)
+  emit (nm ++ " : "); emit tyStr (counted := false); emit c
   let body := b.instantiate1 x
   pushFrame
   pr body
@@ -383,10 +386,10 @@ partial def prBinder (isLam : Bool) (n : Name) (t b : Expr) (bi : BinderInfo) : 
     | _, _ => false
   if f.defOut.isEmpty && sameKind && f.out.startsWith kw && !(← isShared body) then
     emit " "
-    emit (f.out.drop kw.length).toString
+    emit (f.out.drop kw.length).toString (counted := false)
   else
     emit (if isLam then " => " else ", ")
-    emit (f.defOut ++ f.out)
+    emit (f.defOut ++ f.out) (counted := false)
 
 partial def prCore (e : Expr) : PM Unit := do
   match e with
@@ -438,12 +441,13 @@ partial def prCore (e : Expr) : PM Unit := do
     let tStr ← capture (pr t)
     let vStr ← capture (pr v)
     let (nm, x) ← pushName n
-    emit (nm ++ " : " ++ tStr ++ " := " ++ vStr ++ "; ")
+    emit (nm ++ " : "); emit tStr (counted := false)
+    emit " := "; emit vStr (counted := false); emit "; "
     pushFrame
     pr (b.instantiate1 x)
     let bStr ← popFrame
     popName
-    emit bStr
+    emit bStr (counted := false)
 
 /-- Print an unassigned metavariable `?m`, or `?m a₁ … aₙ` as built by `elimMVarDeps` under
 binders, as a typed hole. A delayed-assigned `?m` is named after its pending goal. -/

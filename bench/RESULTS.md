@@ -112,6 +112,27 @@ takes 10.97 G instructions with the ℕ-exponent workaround and 620 G without it
 In the whole-file run, the rest of the raw file's cost is Lean's declaration pipeline: code
 generation for computable defs, `shareCommon`, kernel and linters.
 
+## Literal lists
+
+`bench/list/run.sh 1000,10000,100000,1000000`: a list of n pseudo-random numbers below 1000,
+generated in-process, parsed by the raw parser (best of repeated runs; wall time, so only
+indicative). "Nat literals" is `($c 468 ($c 988 …))` with raw literals; "OfNat numerals" is
+`($c ($n 468) …)` with `$n` a meta-let for `OfNat.ofNat`, which gives the same term as the
+surface `[468, 988, …]` (this is checked).
+
+| n | raw literals | raw numerals | surface parse | surface elab |
+|---:|---:|---:|---:|---:|
+| 1,000 | 37 MB/s, 239 ns/elem | 28 MB/s, 501 ns/elem | 1.9 ms | 141 ms (141 µs/elem) |
+| 10,000 | 37 MB/s, 239 ns/elem | 27 MB/s, 510 ns/elem | 17.7 ms | 1.67 s (167 µs/elem) |
+| 100,000 | 23 MB/s, 383 ns/elem | 22 MB/s, 619 ns/elem | 226 ms | 23.0 s (230 µs/elem) |
+| 1,000,000 | 16 MB/s, 562 ns/elem | 18 MB/s, 785 ns/elem | – | – |
+
+* The raw parser is about 300× faster per element than the surface elaborator on this input, and
+  Lean's own parser alone is about 10× slower than the raw parser per byte.
+* Per-element cost grows with n (the list is nested n deep, so this is likely memory locality
+  of the parser's state and the `Expr` spine).
+* Nesting 10⁶ deep does not overflow the stack.
+
 ## Holes
 
 `gen/holes.py K 5`: a VC-shaped statement `∀ x0, C0 ∧ ∀ x1, C1 ∧ …` with K levels and 5 conjuncts
@@ -139,11 +160,17 @@ would dominate and is the same in both variants.
 `#raw_roundtrip_env`: delaborate the type and value of every constant, parse, compare (`==`,
 modulo `mdata`).
 
-* `Init` (65,972 constants, 129,889 terms): all roundtrip.
+* `Init` (65,972 constants, 129,889 terms): all roundtrip, in 53 s (one thread, 1.8 GB).
 * Mathlib, 50,000 constants (pseudo-random sample by name hash, 98,863 terms): 98,861 roundtrip.
-  The other 2 exceed the 20 MB output budget. There were no parse errors and no mismatches.
+  The other 2 exceeded the 20 MB output budget. There were no parse errors and no mismatches.
   Before open subterms were shared, 142 terms exceeded the budget and the run took 444 s instead
   of 97 s.
+* The budget used to count text again each time it was moved into an enclosing binder, so
+  deeply nested terms exceeded it with much smaller output. In `Init`, this hit two proofs at
+  binder depth about 120 whose output is 1.0 and 1.5 MB. The Mathlib sample has not been re-run
+  since this was fixed.
+* Most of the time goes to the delaborator's sharing analysis (hashing and comparing `Expr`s
+  instantiated with level markers), not to printing or parsing.
 
 ## Observations
 

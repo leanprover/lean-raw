@@ -88,7 +88,8 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
   Auxiliary declarations created while elaborating `t` or running `tac` (matchers, proofs
   abstracted by `omega` or `grind`) are inlined, since the suggestion replaces the code that
   created them.
-* `#show_raw_decl c` — the type and value of the constant `c` in raw syntax.
+* `#print raw c` — the type and value of the constant `c` in raw syntax, for debugging (no
+  attributes or other properties of `c`).
 * Delaboration (`RawLean/Delab.lean`): closed subterms that occur more than once become meta-lets.
 * `#raw_roundtrip c…` — delaborate, parse, compare (`==`).
 
@@ -97,6 +98,9 @@ l ::= n | u | (max l l) | (imax l l) | (succ l) | l+n
 See `bench/` (a separate lake package depending on Mathlib, whose packages live in `_tmp/`).
 `bench/bench.py X.lean` exports the declarations listed in `-- EXPORT:` to raw syntax using the
 delaborator and compares elaboration of the surface file with the raw file.
+
+`bench/list/run.sh [SIZES]` measures parser throughput on a long list of numerals of
+configurable length, against Lean's parser and elaborator (it needs only this package).
 
 Results: [`bench/RESULTS.md`](bench/RESULTS.md).
 
@@ -157,7 +161,6 @@ example : Rat → Rat := show_raw_term fun x => x * x + 3 / 4
 
 ## Next steps
 
-* `raw_def` / `raw_theorem`: parse and `addDecl` directly, bypassing the `def` pipeline.
 * Delab: share application patterns parametrised over non-literal subterms too, e.g.
   `($c 248 tl)` for `($cons ($ofNat 248) tl)` in big list literals (the CFSG raw file is 4.8× the
   surface text, a hand-written one 1.7×). The parameter types would have to be found by the
@@ -168,7 +171,7 @@ example : Rat → Rat := show_raw_term fun x => x * x + 3 / 4
 * `raw_meta` across imports (persistent extension)?
 * `?(tac)`: the tactic text extends to the matching `)` (no string/comment awareness); it runs in
   the term elaborator's context captured at the start of the block.
-* Benchmarks: real VC-generator workloads; a `raw_def` floor.
+* Benchmarks: real VC-generator workloads.
 * `sym`: hole terms are `?n x₁ … xₙ` (O(depth) per hole, so quadratic for deep VCs); `finish`
   per goal also grows with depth.
 

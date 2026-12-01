@@ -122,12 +122,13 @@ syntax (name := showRawTermTac) "show_raw_term " tacticSeq : tactic
     Meta.Tactic.TryThis.addSuggestion stx[0] (tac ++ " " ++ (← toRawBlock oldEnv e))
       (origSpan? := stx)
 
-/-- `#show_raw_decl c` shows the type and value of constant `c` in raw syntax. -/
-syntax (name := showRawDecl) "#show_raw_decl " ident : command
+/-- `#print raw c` shows the type and value of the constant `c` in raw syntax, for debugging.
+Attributes and other properties of `c` are not shown. -/
+syntax (name := printRaw) "#print " &"raw " ident : command
 
-@[command_elab showRawDecl] def elabShowRawDecl : Command.CommandElab := fun stx =>
+@[command_elab printRaw] def elabPrintRaw : Command.CommandElab := fun stx =>
   Command.liftTermElabM do
-    let n ← realizeGlobalConstNoOverload stx[1]
+    let n ← realizeGlobalConstNoOverload stx[2]
     let ci ← getConstInfo n
     let mut msg := "type:\n" ++ (← Delab.exprToRaw ci.type)
     if let some v := ci.value? (allowOpaque := true) then
