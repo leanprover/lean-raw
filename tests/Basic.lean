@@ -118,9 +118,9 @@ example : t19 3 = 6 := rfl
 def t20 : Nat := raw⟦ raw_let $inst := ?[] : (@Add.{0} @Nat); (@Add.add.{0} @Nat $inst 2 3) ⟧
 example : t20 = 5 := rfl
 
--- `⟧` in string literals is printed as `\u{27e7}`, so that it does not end the raw term
+-- `⟧` in string literals is printed as `\u27e7`, so that it does not end the raw term
 /-- info: Try this:
-  [apply] raw⟦ "a\u{27e7}b" ⟧ -/
+  [apply] raw⟦ "a\u27e7b" ⟧ -/
 #guard_msgs in
 example : String := show_raw_term "a⟧b"
 open Lean Meta in
@@ -160,3 +160,65 @@ error: raw delab: the term contains universe metavariables, which raw terms cann
 open Lean Meta Elab.RawTerm in
 #eval show MetaM Unit from do
   discard <| Delab.exprToRaw (mkConst ``id [← mkFreshLevelMVar])
+
+-- quoted local names, also for locals named like keywords, print and parse back
+example («foo bar» : Nat) : Nat := raw⟦ «foo bar» ⟧
+
+/-- info: Try this:
+  [apply] raw⟦ «foo bar» ⟧ -/
+#guard_msgs in
+example («foo bar» : Nat) : Nat := show_raw_term «foo bar»
+
+/-- info: Try this:
+  [apply] raw⟦ (@Nat.add «with» «with») ⟧ -/
+#guard_msgs in
+example («with» : Nat) : Nat := show_raw_term Nat.add «with» «with»
+
+-- names containing `⟧` or `»` cannot be printed: `⟧` would end the raw term
+def «foo⟧bar» : Nat := 1
+
+/--
+error: raw delab: raw terms cannot express the name `«foo⟧bar»`: it contains `⟧` or `»`, starts with a number or is anonymous
+-/
+#guard_msgs in
+example : Nat := show_raw_term «foo⟧bar»
+
+-- nor names starting with a number, which would be read back as a string component
+/--
+error: raw delab: raw terms cannot express the name `7`: it contains `⟧` or `»`, starts with a number or is anonymous
+-/
+#guard_msgs in
+open Lean Meta Elab.RawTerm in
+#eval show MetaM Unit from do
+  discard <| Delab.exprToRaw (mkSort (.param (.num .anonymous 7)))
+
+-- a constant named like the printer's internal literal marker is printed as itself
+def _raw_lit : Nat := 9
+
+/--
+info: Try this:
+  [apply] raw⟦ raw_let $add := (@Nat.add @_raw_lit);
+  raw_let $ofNat := (@OfNat.ofNat.{0} @Nat);
+  raw_let $add_1 := fun (n : @Nat) => (@Nat.add ($ofNat n (@instOfNatNat n)) ($ofNat n (@instOfNatNat n)));
+  (@Nat.add ($add ($add_1 2)) ($add ($add_1 3))) ⟧
+-/
+#guard_msgs in
+example : Nat := show_raw_term Nat.add (Nat.add _raw_lit (Nat.add 2 2)) (Nat.add _raw_lit (Nat.add 3 3))
+
+open Lean Meta Elab.RawTerm in
+#eval show MetaM Unit from do
+  let e := mkApp2 (mkConst ``Nat.add)
+    (mkApp2 (mkConst ``Nat.add) (mkConst `_raw_lit) (mkApp2 (mkConst ``Nat.add) (mkRawNatLit 2) (mkRawNatLit 2)))
+    (mkApp2 (mkConst ``Nat.add) (mkConst `_raw_lit) (mkApp2 (mkConst ``Nat.add) (mkRawNatLit 3) (mkRawNatLit 3)))
+  if let some err ← roundtrip e then throwError err
+
+-- the printer reserves the free variable ids `_raw_lvl.k` for itself
+/--
+error: raw delab: the local `x` has the free variable id `_raw_lvl.0`, which the raw term printer reserves for its own use
+-/
+#guard_msgs in
+open Lean Meta Elab.RawTerm in
+#eval show MetaM Unit from do
+  let fid : FVarId := ⟨.num `_raw_lvl 0⟩
+  withLCtx ((← getLCtx).mkLocalDecl fid `x (mkConst ``Nat)) (← getLocalInstances) do
+    discard <| Delab.exprToRaw (.lam `y (mkConst ``Nat) (mkFVar fid) .default)

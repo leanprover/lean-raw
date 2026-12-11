@@ -38,6 +38,22 @@ def nameToRaw : Name → String
   | .num .anonymous n => "«" ++ toString n ++ "»"
   | .num p n => nameToRaw p ++ "." ++ toString n
 
+/-- Whether raw terms can express `n`: `«…»` cannot quote a name component containing `»`, `⟧`
+would end the raw term, and a numeric first component would be read as a string (`«7»`). -/
+def isPrintableName (n : Name) : Bool :=
+  !n.isAnonymous && !n.getRoot.isNum && !n.anyS fun s => s.contains '⟧' || s.contains '»'
+
+def checkPrintableName (n : Name) : MetaM Unit := do
+  unless isPrintableName n do
+    throwError "raw delab: raw terms cannot express the name `{n}`: it contains `⟧` or `»`, starts \
+      with a number or is anonymous"
+
+partial def checkPrintableLevel : Level → MetaM Unit
+  | .param n => checkPrintableName n
+  | .succ l => checkPrintableLevel l
+  | .max a b | .imax a b => do checkPrintableLevel a; checkPrintableLevel b
+  | _ => return
+
 /-- A local name; keywords must be quoted since they are only recognized unquoted. -/
 def localToRaw (n : Name) : String :=
   match n with
@@ -64,9 +80,10 @@ def strLitToRaw (s : String) : String := Id.run do
     else if c == '\\' then r := r ++ "\\\\"
     else if c == '\n' then r := r ++ "\\n"
     else if c == '\t' then r := r ++ "\\t"
+    else if c == '\r' then r := r ++ "\\r"
     -- `⟧` would end the raw term
     else if c.toNat < 32 || c == '⟧' then
-      r := r ++ "\\u{" ++ String.ofList (Nat.toDigits 16 c.toNat) ++ "}"
+      r := r ++ "\\u" ++ String.ofList ((Nat.toDigits 16 (0x10000 + c.toNat)).drop 1)
     else r := r.push c
   return r ++ "\""
 
@@ -93,7 +110,7 @@ def litMarker : Expr := .const `_raw_lit []
 
 /-- Replace the natural number literals in `e` by `litMarker` (in a fixed traversal order),
 returning the skeleton, the literals and the number of non-literal nodes. Fails if `e` has more
-than `budget` nodes or no literals. -/
+than `budget` nodes, no literals, or already contains `litMarker`. -/
 def abstractLits (e : Expr) (budget := 200) : Option (Expr × Array Nat × Nat) :=
   match (go e).run (#[], budget) with
   | some (e', ls, n) => if ls.isEmpty then none else some (e', ls, budget - n - ls.size)
@@ -110,6 +127,8 @@ where
     | .forallE x t b bi => return .forallE x (← go t) (← go b) bi
     | .letE x t v b nd => return .letE x (← go t) (← go v) (← go b) nd
     | .proj s i e => return .proj s i (← go e)
+    -- a marker in the input would be taken for a literal by `fillLits`
+    | e@(.const ..) => if e == litMarker then failure else return e
     | e => return e
 
 /-- A literal position of a pattern: a constant literal or a parameter index. -/
@@ -590,15 +609,18 @@ partial def prCore (e : Expr) : PM Unit := do
       emit st.names[p]!
     else
       let some decl := (← getLCtx).find? fid | throwError "raw delab: unknown free variable"
+      checkPrintableName decl.userName
       emit (localToRaw decl.userName)
   | .mvar _ => prHole e
   | .sort l =>
     match l with
     | .zero => emit "Prop"
     | .succ .zero => emit "Type"
-    | .succ l => emit ("Type.{" ++ levelToRaw l ++ "}")
-    | l => emit ("Sort.{" ++ levelToRaw l ++ "}")
+    | .succ l => checkPrintableLevel l; emit ("Type.{" ++ levelToRaw l ++ "}")
+    | l => checkPrintableLevel l; emit ("Sort.{" ++ levelToRaw l ++ "}")
   | .const n ls =>
+    checkPrintableName n
+    for l in ls do checkPrintableLevel l
     emit ("@" ++ nameToRaw n)
     unless ls.isEmpty do
       emit (".{" ++ ", ".intercalate (ls.map levelToRaw) ++ "}")
@@ -606,6 +628,7 @@ partial def prCore (e : Expr) : PM Unit := do
   | .lit (.strVal s) => emit (strLitToRaw s)
   | .mdata _ e => pr e
   | .proj s i e =>
+    checkPrintableName s
     emit ("proj @" ++ nameToRaw s ++ " " ++ toString i ++ " ")
     pr e
   | .app .. =>
@@ -666,7 +689,8 @@ partial def prHole (e : Expr) : PM Unit := do
     ((st.counts, st.memo), { st with counts := {}, memo := {} })
   let ((), cs) := (countOcc ty false ctx).run { counts, memo := { memo with keep := memo.keep.push ty } }
   modify fun st => { st with counts := cs.counts, memo := cs.memo }
-  let nm := if userName.isAnonymous || userName.hasMacroScopes then "_" else localToRaw userName
+  let nm := if userName.isAnonymous || userName.hasMacroScopes || !isPrintableName userName then "_"
+    else localToRaw userName
   emit ("(?" ++ nm ++ " : ")
   pr ty
   emit ")"
@@ -748,6 +772,9 @@ def exprToRaw (e : Expr) (share := true) (maxBytes := 0) (litPatterns := true) :
     if vs.size ≥ 2 then patterns := patterns.insert sk (mkLitPattern vs.toArray)
   let mut used : Std.HashSet String := {}
   for decl in (← getLCtx) do
+    if (markerLevel? decl.toExpr).isSome then
+      throwError "raw delab: the local `{decl.userName}` has the free variable id \
+        `{decl.fvarId.name}`, which the raw term printer reserves for its own use"
     used := used.insert (localToRaw decl.userName)
   let ((), st) ← (pr e).run { counts := cs.counts, memo := cs.memo, used, maxBytes, patterns }
   return st.frames[0]!.text.render

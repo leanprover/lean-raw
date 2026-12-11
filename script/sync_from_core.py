@@ -21,6 +21,7 @@ LIB = {  # core file → package file
     "src/Lean/Elab/Tactic/Grind/RawRefine.lean": "RawLean/RawRefine.lean",
 }
 TESTS = {  # core test → package test
+    "tests/elab/rawTermLiterals.lean": "tests/Literals.lean",
     "tests/elab/rawTermBasic.lean": "tests/Basic.lean",
     "tests/elab/rawTermCheck.lean": "tests/Check.lean",
     "tests/elab/rawTermExamples.lean": "tests/Examples.lean",
@@ -31,6 +32,26 @@ TESTS = {  # core test → package test
     "tests/elab_bench/rawTermListLiterals.lean": "tests/bench/ListLiterals.lean",
     "tests/elab_bench/rawTermRoundtrip.lean": "tests/bench/Roundtrip.lean",
 }
+
+# Adaptations to the Lean release this package targets, which lacks byte array literals
+# (`Literal.byteArrayVal`, `ByteArray.quote`) and names `Nat.IsValidChar` `Nat.isValidChar`.
+# Each replacement must apply exactly once, so that changes in core are noticed.
+COMPAT = {
+    "src/Lean/Elab/RawTerm/Parser.lean": [
+        ("return .lit (.byteArrayVal bs)",
+         'errAt start m!"byte array literals need a newer Lean version ({bs.size} bytes)"'),
+        ("v.IsValidChar", "v.isValidChar"),
+    ],
+    "src/Lean/Elab/RawTerm/Delab.lean": [
+        ("  | .lit (.byteArrayVal bs) => emit bs.quote\n", ""),
+    ],
+}
+
+def compat(core_file, src):
+    for old, new in COMPAT.get(core_file, []):
+        assert src.count(old) == 1, f"{core_file}: {old!r} occurs {src.count(old)} times"
+        src = src.replace(old, new)
+    return src
 
 def lib(src):
     lines = src.split("\n")
@@ -63,6 +84,13 @@ RENAMES = {"Std.Internal.Sat": "Std.Sat"}
 
 def test(src):
     """Add `import RawLean` without changing line numbers (tests mention some in messages)."""
+    # byte array literals need a newer Lean (see `COMPAT`)
+    if "/-! ## Byte array literals -/" in src:
+        i = src.index("/-! ## Byte array literals -/")
+        j = src.index("/-! ## String literals -/")
+        src = src[:i] + "\n" * src[i:j].count("\n") + src[j:]
+        src = "\n".join("" if "byteArrayVal" in l or 'RawTerm.parse "b\\"' in l else l
+                        for l in src.split("\n"))
     for new, old in RENAMES.items():
         src = src.replace(new, old)
     lines = src.split("\n")
@@ -75,7 +103,7 @@ def test(src):
 
 for c, p in LIB.items():
     with open(os.path.join(HERE, p), "w") as f:
-        f.write(lib(open(os.path.join(CORE, c)).read()))
+        f.write(lib(compat(c, open(os.path.join(CORE, c)).read())))
     print(f"{c} -> {p}")
 for c, p in TESTS.items():
     os.makedirs(os.path.dirname(os.path.join(HERE, p)), exist_ok=True)

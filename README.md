@@ -2,8 +2,7 @@
 
 A preview, for Lean v4.36.0, of raw terms `raw⟦ … ⟧`: a fast, fully explicit input format for
 Lean terms, proposed for Lean core in
-[leanprover/lean4#16919](https://github.com/leanprover/lean4/pull/16919) (stacked on
-[#16918](https://github.com/leanprover/lean4/pull/16918)).
+[leanprover/lean4#16919](https://github.com/leanprover/lean4/pull/16919).
 
 ```lean
 import RawLean
@@ -28,7 +27,9 @@ differ, as Lean v4.36.0 lacks what the PR changes in core:
   parsers, and wraps `raw⟦ … ⟧` and `show_raw_term` in `no_implicit_lambda%` instead of extending
   `blockImplicitLambda`; the elaborators are core's.
 * `RawLean/Sym.lean` declares `refine raw⟦ … ⟧` in `sym =>` mode itself, since the general
-  `refine` in `sym =>` mode (#16918) is not in this release.
+  `refine` in `sym =>` mode (leanprover/lean4#16918) is not in this release.
+* Byte array literals `b"…"` are not available, as this release has no `Literal.byteArrayVal`;
+  `script/sync_from_core.py` lists these adaptations in `COMPAT`.
 
 ## Entry points
 
