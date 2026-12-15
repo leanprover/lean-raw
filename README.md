@@ -41,7 +41,7 @@ differ, as Lean v4.36.0 lacks what the PR changes in core:
   holes. Auxiliary declarations created on the way (matchers, proofs abstracted by `omega` or
   `grind`) are inlined.
 * `#print raw c`: the type and value of the constant `c` as raw terms, for debugging.
-* `set_option raw.check true`: kernel-check each raw term right away, reporting type errors at
+* `set_option raw.check true`: type check each raw term right away, reporting type errors at
   the innermost ill-typed subterm.
 
 ## Examples
