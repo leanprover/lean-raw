@@ -27,6 +27,7 @@ LIB = {  # core file → package file
 TESTS = {  # core test → package test
     "tests/elab/rawTermLiterals.lean": "tests/Literals.lean",
     "tests/elab/rawTermCase.lean": "tests/Case.lean",
+    "tests/elab/rawTermTacHole.lean": "tests/TacHole.lean",
     "tests/elab/rawTermBasic.lean": "tests/Basic.lean",
     "tests/elab/rawTermCheck.lean": "tests/Check.lean",
     "tests/elab/rawTermExamples.lean": "tests/Examples.lean",
