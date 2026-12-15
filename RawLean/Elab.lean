@@ -107,36 +107,30 @@ def parseTacticAt (src : String) (off : Nat) : CoreM Syntax := do
     throwErrorAt (Syntax.ofRange ⟨pos, pos⟩) m!"cannot parse tactic: {toString e}"
   return s.stxStack.back
 
-/-- The tactic runner for `?(tac)` holes: parses the tactic text and runs it in the current
-term elaboration context. -/
-def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
-  let ctx ← read
-  let st ← get
-  return fun mvarId src off => do
-    let stx ← parseTacticAt src off
-    -- report errors at the `?(…)` in the source
-    let ref := Syntax.ofRange ⟨⟨off⟩, ⟨off + src.utf8ByteSize⟩⟩
-    let (gs, _) ← withRef ref <| (Term.withoutErrToSorry <|
-      Tactic.run mvarId (Tactic.evalTactic stx)).run ctx st
-    unless gs.isEmpty do throwErrorAt ref "`?({src})` left goals open"
+/-- Solve the `?(tac)` holes of a raw term by running their tactics, as for `by tac`. -/
+public def runTacHoles (holes : Array TacHole) : TermElabM Unit := do
+  for h in holes do
+    let tac : TSyntax `tactic := ⟨← parseTacticAt h.tac h.pos⟩
+    -- `runTactic` takes a `by` block; positioned at the tactic, like its errors
+    let byTac ← withRef tac `(by $tac:tactic)
+    Term.runTactic h.mvarId byTac .term
 
-/-- The parser for the body of the raw term `stx` (a `rawTerm` or `rawTermCore`), as a `MetaM`
-function of `prep` (see `parse`), which runs `?(tac)` holes in the current term elaboration
-context. -/
-def rawStxParser (stx : Syntax) : TermElabM ((Expr → MetaM Expr) → MetaM Result) := do
+/-- The parser for the body of the raw term `stx` (a `rawTerm` or `rawTermCore`), as a `MetaM` function
+of `prep` (see `parse`). The caller runs the `?(tac)` holes (`runTacHoles`). -/
+public def rawStxParser (stx : Syntax) : TermElabM ((Expr → MetaM Expr) → MetaM Result) := do
   let body := stx[1]
   let some pos := body.getPos? | throwError "raw term without position"
-  let runTac ← mkRunTac
   let check := raw.check.get (← getOptions)
-  return fun prep =>
-    parse body.getAtomVal pos.byteIdx (prep := prep) (runTac? := some runTac) (check := check)
+  return fun prep => parse body.getAtomVal pos.byteIdx (prep := prep) (check := check)
 
 /-- Parse the body of the raw term `stx` (a `rawTerm` or `rawTermCore`). -/
 def parseRawStx (stx : Syntax) : TermElabM Result := do
   (← rawStxParser stx) pure
 
 @[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx _ => do
-  return (← parseRawStx stx).expr
+  let r ← parseRawStx stx
+  runTacHoles r.tacHoles
+  return r.expr
 
 /-- Print `e` as a raw term. Constants created since `oldEnv` (matchers, abstracted proofs, …)
 are inlined, since the raw term replaces the code that created them. -/
@@ -171,53 +165,5 @@ def toRawTermText (oldEnv : Environment) (e : Expr) : MetaM String := do
     if let some v := ci.value? (allowOpaque := true) then
       msg := msg ++ "\nvalue:\n" ++ (← Delab.exprToRaw v)
     logInfo msg
-
-/-- Find a smallest pair of differing subterms. -/
-partial def findDiff (a b : Expr) : Option (Expr × Expr) :=
-  if a == b then none else
-  let sub := match a, b with
-    | .app f a, .app g b => (findDiff f g).orElse fun _ => findDiff a b
-    | .lam _ t a _, .lam _ s b _ | .forallE _ t a _, .forallE _ s b _ =>
-      (findDiff t s).orElse fun _ => findDiff a b
-    | .letE _ t v a _, .letE _ s w b _ =>
-      (findDiff t s).orElse fun _ => (findDiff v w).orElse fun _ => findDiff a b
-    | .proj _ _ a, .proj _ _ b => findDiff a b
-    | _, _ => none
-  sub.orElse fun _ => some (a, b)
-
-/-- A description of the top of `e`, without expanding its (possibly shared) subterms. -/
-private def describeNode : Expr → String
-  | .lam n _ _ bi => s!"lam {n} {repr bi}"
-  | .forallE n _ _ bi => s!"forall {n} {repr bi}"
-  | .letE n _ _ _ nd => s!"let {n} nondep={nd}"
-  | e@(.app ..) => s!"application of {sketch e.getAppFn} to {e.getAppNumArgs} arguments"
-  | e => sketch e
-where
-  sketch : Expr → String
-    | .const n _ => s!"constant {n}"
-    | .bvar i => s!"#{i}"
-    | .fvar x => s!"free variable {x.name}"
-    | .mvar m => s!"metavariable {m.name}"
-    | .lit (.natVal v) => s!"literal {v}"
-    | .lit (.strVal v) => s!"literal {repr (v.take 50).toString}"
-    | .sort l => s!"sort {l}"
-    | .proj s i _ => s!"projection {s}.{i}"
-    | .mdata .. => "metadata"
-    | .app .. => "application"
-    | .lam .. => "fun"
-    | .forallE .. => "∀"
-    | .letE .. => "let"
-
-/-- Print `e` as a raw term, parse it again and compare (modulo `mdata`). Returns a description
-of the problem, if any. -/
-def roundtrip (e : Expr) (maxBytes := 0) : MetaM (Option String) := do
-  let s ← try Delab.exprToRaw e (maxBytes := maxBytes)
-    catch ex => return some s!"delab: {← ex.toMessageData.toString}"
-  let r ← try parse s (allowHoles := false)
-    catch ex => return some s!"parse: {← ex.toMessageData.toString}\n{s.take 2000}"
-  let e := stripMData e
-  if r.expr == e then return none
-  let some (x, y) := findDiff e r.expr | return some "mismatch"
-  return some s!"mismatch: {describeNode x} vs. {describeNode y}\n{s.take 2000}"
 
 end Lean.Elab.RawTerm

@@ -19,6 +19,7 @@ LIB = {  # core file → package file
     "src/Lean/Elab/RawTerm/Case.lean": "RawLean/Case.lean",
     "src/Lean/Elab/RawTerm/Lexer.lean": "RawLean/Lexer.lean",
     "src/Lean/Elab/RawTerm/Check.lean": "RawLean/Check.lean",
+    "src/Lean/Elab/RawTerm/Roundtrip.lean": "RawLean/Roundtrip.lean",
     "src/Lean/Elab/RawTerm/Parser.lean": "RawLean/Parser.lean",
     "src/Lean/Elab/RawTerm/Delab.lean": "RawLean/Delab.lean",
     "src/Lean/Elab/Tactic/Grind/RawRefine.lean": "RawLean/RawRefine.lean",
@@ -48,6 +49,9 @@ COMPAT = {
     ],
     "src/Lean/Elab/RawTerm/Lexer.lean": [
         ("v.IsValidChar", "v.isValidChar"),
+    ],
+    "src/Lean/Elab/RawTerm/Roundtrip.lean": [
+        ('    | .lit (.byteArrayVal v) => s!"byte array literal of size {v.size}"\n', ""),
     ],
     "src/Lean/Elab/RawTerm/Delab.lean": [
         ("  | .lit (.byteArrayVal bs) => emit bs.quote\n", ""),
