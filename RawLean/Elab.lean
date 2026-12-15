@@ -120,12 +120,20 @@ def mkRunTac : TermElabM (MVarId → String → Nat → MetaM Unit) := do
       Tactic.run mvarId (Tactic.evalTactic stx)).run ctx st
     unless gs.isEmpty do throwErrorAt ref "`?({src})` left goals open"
 
-/-- Parse the body of the raw term `stx` (a `rawTerm` or `rawTermCore`). -/
-def parseRawStx (stx : Syntax) (prep : Expr → MetaM Expr := pure) : TermElabM Result := do
+/-- The parser for the body of the raw term `stx` (a `rawTerm` or `rawTermCore`), as a `MetaM`
+function of `prep` (see `parse`), which runs `?(tac)` holes in the current term elaboration
+context. -/
+def rawStxParser (stx : Syntax) : TermElabM ((Expr → MetaM Expr) → MetaM Result) := do
   let body := stx[1]
   let some pos := body.getPos? | throwError "raw term without position"
-  parse body.getAtomVal pos.byteIdx (prep := prep) (runTac? := some (← mkRunTac))
-    (check := raw.check.get (← getOptions))
+  let runTac ← mkRunTac
+  let check := raw.check.get (← getOptions)
+  return fun prep =>
+    parse body.getAtomVal pos.byteIdx (prep := prep) (runTac? := some runTac) (check := check)
+
+/-- Parse the body of the raw term `stx` (a `rawTerm` or `rawTermCore`). -/
+def parseRawStx (stx : Syntax) : TermElabM Result := do
+  (← rawStxParser stx) pure
 
 @[term_elab rawTermCore] def elabRawTerm : TermElab := fun stx _ => do
   return (← parseRawStx stx).expr
