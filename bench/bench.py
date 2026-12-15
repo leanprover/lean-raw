@@ -24,7 +24,7 @@ def lean_env():
     libdir = os.path.join(HERE, "..", ".lake", "build", "lib", "lean")
     # in dependency order, so that each library's symbols are defined when it is loaded
     dynlibs = [f"--load-dynlib={os.path.join(libdir, f'RawLean_RawLean_{m}.so')}"
-               for m in ["Subst", "Case", "Parser", "Delab", "Elab", "RawRefine", "Sym"]]
+               for m in ["Subst", "Lexer", "Case", "Check", "Parser", "Delab", "Elab", "RawRefine", "Sym"]]
     return dict(os.environ, LEAN_PATH=lp), dynlibs
 
 ENV, DYNLIBS = lean_env()

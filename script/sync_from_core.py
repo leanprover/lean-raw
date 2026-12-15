@@ -17,6 +17,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = {  # core file → package file
     "src/Lean/Elab/RawTerm/Subst.lean": "RawLean/Subst.lean",
     "src/Lean/Elab/RawTerm/Case.lean": "RawLean/Case.lean",
+    "src/Lean/Elab/RawTerm/Lexer.lean": "RawLean/Lexer.lean",
+    "src/Lean/Elab/RawTerm/Check.lean": "RawLean/Check.lean",
     "src/Lean/Elab/RawTerm/Parser.lean": "RawLean/Parser.lean",
     "src/Lean/Elab/RawTerm/Delab.lean": "RawLean/Delab.lean",
     "src/Lean/Elab/Tactic/Grind/RawRefine.lean": "RawLean/RawRefine.lean",
@@ -41,8 +43,10 @@ TESTS = {  # core test → package test
 # Each replacement must apply exactly once, so that changes in core are noticed.
 COMPAT = {
     "src/Lean/Elab/RawTerm/Parser.lean": [
-        ("return .lit (.byteArrayVal bs)",
-         'errAt start m!"byte array literals need a newer Lean version ({bs.size} bytes)"'),
+        ("  return .lit (.byteArrayVal (← finishLexed (← liftLex (scanByteArrayLit (← read).input (← getPos)))))",
+         '  err "byte array literals need a newer Lean version"'),
+    ],
+    "src/Lean/Elab/RawTerm/Lexer.lean": [
         ("v.IsValidChar", "v.isValidChar"),
     ],
     "src/Lean/Elab/RawTerm/Delab.lean": [

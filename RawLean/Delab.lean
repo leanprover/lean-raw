@@ -7,7 +7,8 @@ Authors: Joachim Breitner
 
 import Lean
 import RawLean.Case
-import RawLean.Parser
+import RawLean.Lexer
+import RawLean.Subst
 
 /-!
 Raw Lean delaborator: prints an `Expr` in the raw format.
