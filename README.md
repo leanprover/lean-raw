@@ -62,16 +62,16 @@ def poly : Rat → Rat → Rat := raw⟦
 -- Long chains in the last argument: `(f a <| g b <| …)` is `(f a (g b …))`
 example : raw⟦ (@List.cons.{0} @Nat 1 <| @List.cons.{0} @Nat 2 <| @List.nil.{0} @Nat) ⟧ = [1, 2] := rfl
 
--- Pattern matching: explicit scrutinee type, motive and motive universe; a non-dependent
+-- Case analysis: explicit scrutinee type, motive and motive universe; a non-dependent
 -- motive is its return type, a dependent one binds the indices and the scrutinee
 def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
-  match.{1} n : @Nat motive @Nat { zero => 0 | succ m => m } ⟧
+  case.{1} n : @Nat motive @Nat { zero => 0 | succ m => m } ⟧
 def toFin (n : Nat) : Fin (n + 1) := raw⟦
-  match.{1} n : @Nat motive k => (@Fin (@Nat.succ k))
+  case.{1} n : @Nat motive k => (@Fin (@Nat.succ k))
   { zero => (@Fin.mk 1 0 (@Nat.zero_lt_one)) | succ m => (@Fin.last (@Nat.succ m)) } ⟧
 -- a catch-all `_` makes it a sparse `casesOn`
 def getD (o : Option Nat) : Nat := raw⟦
-  match.{1} o : (@Option.{0} @Nat) motive @Nat { some x => x | _ => 42 } ⟧
+  case.{1} o : (@Option.{0} @Nat) motive @Nat { some x => x | _ => 42 } ⟧
 
 -- A VC: one raw proof skeleton; the typed holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
