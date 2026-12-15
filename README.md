@@ -69,9 +69,9 @@ def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
 def toFin (n : Nat) : Fin (n + 1) := raw⟦
   match.{1} n : @Nat motive fun k => (@Fin (@Nat.succ k))
   { zero => (@Fin.mk 1 0 (@Nat.zero_lt_one)) | succ m => (@Fin.last (@Nat.succ m)) } ⟧
--- `if let`, and `match` with a catch-all `_`, compile to a sparse `casesOn`
+-- a catch-all `_` makes it a sparse `casesOn`
 def getD (o : Option Nat) : Nat := raw⟦
-  if let.{1} some x := o : (@Option.{0} @Nat) motive @Nat then x else 42 ⟧
+  match.{1} o : (@Option.{0} @Nat) motive @Nat { some x => x | _ => 42 } ⟧
 
 -- A VC: one raw proof skeleton; the typed holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
