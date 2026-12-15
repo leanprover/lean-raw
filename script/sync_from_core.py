@@ -43,7 +43,7 @@ TESTS = {  # core test → package test
 # Each replacement must apply exactly once, so that changes in core are noticed.
 COMPAT = {
     "src/Lean/Elab/RawTerm/Parser.lean": [
-        ("  return .lit (.byteArrayVal (← finishLexed (← liftLex (scanByteArrayLit (← read).input (← getPos)))))",
+        ("  return .lit (.byteArrayVal (← finishLexed bs))",
          '  err "byte array literals need a newer Lean version"'),
     ],
     "src/Lean/Elab/RawTerm/Lexer.lean": [
