@@ -1,8 +1,10 @@
 # Raw Lean
 
-A preview, for Lean v4.36.0, of raw terms `raw⟦ … ⟧`: a fast, fully explicit input format for
-Lean terms, proposed for Lean core in
-[leanprover/lean4#16919](https://github.com/leanprover/lean4/pull/16919).
+Raw terms `raw⟦ … ⟧`, a fast, fully explicit input format for Lean terms, are part of Lean from
+v4.38.0 on ([leanprover/lean4#16919](https://github.com/leanprover/lean4/pull/16919)). This
+package is a preview that offers the same feature on Lean v4.36.0 and v4.37.0. When moving to
+v4.38.0 or later, remove the dependency on this package and the `import RawLean`; the raw terms
+themselves stay as they are.
 
 ```lean
 import RawLean
@@ -17,19 +19,22 @@ recursive-descent parser directly into `Expr`: no `Syntax` tree, no macro expans
 unification, no typeclass resolution, no coercions, no elaboration of numerals. The grammar is
 described in the module docstring of [`RawLean/Parser.lean`](RawLean/Parser.lean).
 
-## Relation to the core PR
+## Relation to Lean core
 
-The implementation and tests are copied from the PR by `script/sync_from_core.py LEAN4_CHECKOUT`:
-`RawLean/{Subst,Parser,Delab,RawRefine}.lean` and `tests/` are the core files, with module
-headers turned into package imports, in core's namespace `Lean.Elab.RawTerm`. Only these parts
-differ, as Lean v4.36.0 lacks what the PR changes in core:
+The implementation and tests are copied from Lean core by `script/sync_from_core.py
+LEAN4_CHECKOUT`: `RawLean/{Lexer,Subst,Case,Check,Parser,Delab,Roundtrip,RawRefine}.lean` and
+`tests/` are the core files, with module headers turned into package imports, in core's namespace
+`Lean.Elab.RawTerm`. Only these parts differ, as v4.36.0 and v4.37.0 lack what Lean v4.38.0
+changes in core:
 * `RawLean/Elab.lean` declares the syntax with `syntax`/`@[term_parser]` instead of builtin
   parsers, and wraps `raw⟦ … ⟧` and `show_raw_term` in `no_implicit_lambda%` instead of extending
   `blockImplicitLambda`; the elaborators are core's.
 * `RawLean/Sym.lean` declares `refine raw⟦ … ⟧` in `sym =>` mode itself, since the general
-  `refine` in `sym =>` mode (leanprover/lean4#16918) is not in this release.
-* Byte array literals `b"…"` are not available, as this release has no `Literal.byteArrayVal`;
-  `script/sync_from_core.py` lists these adaptations in `COMPAT`.
+  `refine` in `sym =>` mode (leanprover/lean4#16918) is new in v4.38.0.
+* Byte array literals `b"…"` are not available, as these releases have no
+  `Literal.byteArrayVal`; `script/sync_from_core.py` lists these adaptations in `COMPAT`.
+
+The package's `lean-toolchain` is v4.36.0; it builds and passes its tests unchanged on v4.37.0.
 
 ## Entry points
 
@@ -95,7 +100,7 @@ example : Rat → Rat := show_raw_term fun x => x * x + 3 / 4
 
 ## Tests
 
-`lake build && script/test.sh`. The tests are the PR's; `tests/bench/` are its benchmarks, which
+`lake build && script/test.sh`. The tests are core's; `tests/bench/` are its benchmarks, which
 also run as tests (set `TEST_BENCH=1` for the benchmark sizes).
 
 ## Benchmarks

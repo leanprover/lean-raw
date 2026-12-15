@@ -771,7 +771,7 @@ partial def parseStrLit : M Expr := do
   return mkStrLit (← finishLexed (← liftLex (scanStrLit (← read).input (← getPos))))
 
 partial def parseByteArrayLit : M Expr := do
-  let bs ← liftLex (scanByteArrayLit (← read).input (← getPos))
+  discard <| liftLex (scanByteArrayLit (← read).input (← getPos))
   err "byte array literals need a newer Lean version"
 
 /-- Parse binder groups up to (and including) the token `term`, pushing them on the stack. -/
