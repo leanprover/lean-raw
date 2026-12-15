@@ -63,11 +63,11 @@ def poly : Rat → Rat → Rat := raw⟦
 example : raw⟦ (@List.cons.{0} @Nat 1 <| @List.cons.{0} @Nat 2 <| @List.nil.{0} @Nat) ⟧ = [1, 2] := rfl
 
 -- Pattern matching: explicit scrutinee type, motive and motive universe; a non-dependent
--- motive is its return type, a dependent one a `fun` over the indices and the scrutinee
+-- motive is its return type, a dependent one binds the indices and the scrutinee
 def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
   match.{1} n : @Nat motive @Nat { zero => 0 | succ m => m } ⟧
 def toFin (n : Nat) : Fin (n + 1) := raw⟦
-  match.{1} n : @Nat motive fun k => (@Fin (@Nat.succ k))
+  match.{1} n : @Nat motive k => (@Fin (@Nat.succ k))
   { zero => (@Fin.mk 1 0 (@Nat.zero_lt_one)) | succ m => (@Fin.last (@Nat.succ m)) } ⟧
 -- a catch-all `_` makes it a sparse `casesOn`
 def getD (o : Option Nat) : Nat := raw⟦
