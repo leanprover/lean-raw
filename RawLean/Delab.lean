@@ -216,7 +216,7 @@ structure Memo where
   bodies : Std.HashMap (USize × Nat) Expr := {}
   keep : Array Expr := #[]
 
-private def maxOpt : Option Nat → Option Nat → Option Nat
+def maxOpt : Option Nat → Option Nat → Option Nat
   | some a, some b => some (max a b)
   | a, none => a
   | none, b => b
@@ -785,7 +785,7 @@ matchers and abstracted proofs created while elaborating a term) by their values
 term only mentions constants that exist independently of that elaboration, or that the parser
 creates again (sparse `casesOn`, reserved names such as equation lemmas). Applications of
 such constants are beta-reduced. Each shared subterm is visited once. -/
-def inlineNewConsts (oldEnv : Environment) (e : Expr) : CoreM Expr := do
+public def inlineNewConsts (oldEnv : Environment) (e : Expr) : CoreM Expr := do
   let env ← getEnv
   -- sparse `casesOn` and reserved names (such as equation lemmas) are kept: the parser creates
   -- them again
@@ -805,7 +805,7 @@ def inlineNewConsts (oldEnv : Environment) (e : Expr) : CoreM Expr := do
 
 /-- Print `e` in raw syntax. With `share := true`, repeated subterms become meta-lets, placed
 after the innermost binder they mention. -/
-def exprToRaw (e : Expr) (share := true) (maxBytes := 0) (litPatterns := true) : MetaM String := do
+public def exprToRaw (e : Expr) (share := true) (maxBytes := 0) (litPatterns := true) : MetaM String := do
   checkNoLevelMVars e
   let e := stripMData e
   let cs := if share then (countOcc e litPatterns |>.run {}).2 else {}
