@@ -63,15 +63,15 @@ def poly : Rat → Rat → Rat := raw⟦
 example : raw⟦ (@List.cons.{0} @Nat 1 <| @List.cons.{0} @Nat 2 <| @List.nil.{0} @Nat) ⟧ = [1, 2] := rfl
 
 -- Case analysis: explicit scrutinee type, motive and motive universe; a non-dependent
--- motive is its return type, a dependent one binds the indices and the scrutinee
+-- motive is given by its return type, a dependent one as a `fun`
 def pred' : Nat → Nat := raw⟦ fun n : @Nat =>
-  case.{1} n : @Nat motive @Nat { zero => 0 | succ m => m } ⟧
+  case.{1} n : @Nat returns @Nat { zero => 0 | succ m => m } ⟧
 def toFin (n : Nat) : Fin (n + 1) := raw⟦
-  case.{1} n : @Nat motive k => (@Fin (@Nat.succ k))
+  case.{1} n : @Nat motive fun k : @Nat => (@Fin (@Nat.succ k))
   { zero => (@Fin.mk 1 0 (@Nat.zero_lt_one)) | succ m => (@Fin.last (@Nat.succ m)) } ⟧
 -- a catch-all `_` makes it a sparse `casesOn`
 def getD (o : Option Nat) : Nat := raw⟦
-  case.{1} o : (@Option.{0} @Nat) motive @Nat { some x => x | _ => 42 } ⟧
+  case.{1} o : (@Option.{0} @Nat) returns @Nat { some x => x | _ => 42 } ⟧
 
 -- A VC: one raw proof skeleton; the typed holes become `sym` goals sharing the binders' context
 theorem vc : ∀ a b : Nat, a + b = b + a ∧ a ≤ a + b := by
