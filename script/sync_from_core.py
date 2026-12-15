@@ -35,7 +35,8 @@ TESTS = {  # core test → package test
 }
 
 # Adaptations to the Lean release this package targets, which lacks byte array literals
-# (`Literal.byteArrayVal`, `ByteArray.quote`) and names `Nat.IsValidChar` `Nat.isValidChar`.
+# (`Literal.byteArrayVal`, `ByteArray.quote`) and `findSparseCasesOn?`, and names `Nat.IsValidChar`
+# `Nat.isValidChar`.
 # Each replacement must apply exactly once, so that changes in core are noticed.
 COMPAT = {
     "src/Lean/Elab/RawTerm/Parser.lean": [
@@ -45,6 +46,10 @@ COMPAT = {
     ],
     "src/Lean/Elab/RawTerm/Delab.lean": [
         ("  | .lit (.byteArrayVal bs) => emit bs.quote\n", ""),
+        # no `findSparseCasesOn?`: a sparse `casesOn` of the current module is the cached one
+        # (except when one exists for both a private and an exported context)
+        ("findSparseCasesOn? info.indName info.insterestingCtors",
+         "(do return if (← getEnv).getModuleIdxFor? c |>.isNone then some c else none : MetaM (Option Name))"),
     ],
 }
 
@@ -81,7 +86,8 @@ def lib(src):
     return s
 
 # modules renamed in core since the Lean release this package targets
-RENAMES = {"Std.Internal.Sat": "Std.Sat"}
+RENAMES = {"Std.Internal.Sat": "Std.Sat", "Lean.HasNotBit": "Nat.hasNotBit",
+           "$HasNotBit": "$hasNotBit"}
 
 def test(src):
     """Add `import RawLean` without changing line numbers (tests mention some in messages)."""
