@@ -6,7 +6,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 lib="$root/.lake/build/lib/lean"
 # in dependency order, so that each library's symbols are defined when it is loaded
 dynlibs=()
-for m in Subst Parser Delab Elab RawRefine Sym; do
+for m in Subst Case Parser Delab Elab RawRefine Sym; do
   dynlibs+=("--load-dynlib=$lib/RawLean_RawLean_$m.so")
 done
 status=0

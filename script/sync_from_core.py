@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LIB = {  # core file → package file
     "src/Lean/Elab/RawTerm/Subst.lean": "RawLean/Subst.lean",
+    "src/Lean/Elab/RawTerm/Case.lean": "RawLean/Case.lean",
     "src/Lean/Elab/RawTerm/Parser.lean": "RawLean/Parser.lean",
     "src/Lean/Elab/RawTerm/Delab.lean": "RawLean/Delab.lean",
     "src/Lean/Elab/Tactic/Grind/RawRefine.lean": "RawLean/RawRefine.lean",
@@ -46,6 +47,8 @@ COMPAT = {
     ],
     "src/Lean/Elab/RawTerm/Delab.lean": [
         ("  | .lit (.byteArrayVal bs) => emit bs.quote\n", ""),
+    ],
+    "src/Lean/Elab/RawTerm/Case.lean": [
         # no `findSparseCasesOn?`: a sparse `casesOn` of the current module is the cached one
         # (except when one exists for both a private and an exported context)
         ("findSparseCasesOn? info.indName info.insterestingCtors",
